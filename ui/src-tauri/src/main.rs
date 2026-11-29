@@ -283,6 +283,19 @@ fn allow_library(app: &AppHandle, dir: &Path) {
     let _ = app.asset_protocol_scope().allow_directory(dir, true);
 }
 
+/// Organiza gravações antigas (soltas na pasta) em uma pasta por partida.
+fn migrate_in_background(app: &AppHandle) {
+    let app = app.clone();
+    std::thread::spawn(move || {
+        let dir = app.state::<AppState>().output_dir();
+        let moved = library::migrate_legacy(&dir);
+        if moved > 0 {
+            activity(&app, "info", format!("{moved} vídeo(s) antigo(s) organizados em pastas por partida"));
+            let _ = app.emit("library-changed", "");
+        }
+    });
+}
+
 #[tauri::command]
 fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> Result<Settings, String> {
     let s = settings.sanitized();
@@ -292,6 +305,7 @@ fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> 
     allow_library(&app, &s.output_dir);
     *state.settings.write().unwrap() = s.clone();
     tray::update(&app);
+    migrate_in_background(&app);
     Ok(s)
 }
 
@@ -352,6 +366,7 @@ fn main() {
             let handle = app.handle().clone();
             allow_library(&handle, &settings.read().unwrap().output_dir);
             tray::build(&handle)?;
+            migrate_in_background(&handle);
             if !minimized {
                 tray::show_main(&handle);
             }

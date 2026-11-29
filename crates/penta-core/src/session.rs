@@ -200,22 +200,12 @@ impl ClipPlanner {
     }
 }
 
-fn sanitize(s: &str) -> String {
-    s.chars()
-        .map(|c| if c.is_alphanumeric() || c == '-' { c } else { '_' })
-        .collect()
-}
 
-fn clip_path(dir: &Path, champion: &str, kind: KillType) -> PathBuf {
-    let ts = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
-    let base = format!("{ts}_{}_{}", sanitize(champion), sanitize(kind.label()));
-    let mut p = dir.join(format!("{base}.mp4"));
-    let mut i = 2;
-    while p.exists() {
-        p = dir.join(format!("{base}_{i}.mp4"));
-        i += 1;
-    }
-    p
+fn clip_path(folder: &Path, kind: KillType) -> PathBuf {
+    let hl = folder.join(crate::library::HIGHLIGHTS_DIR);
+    let _ = std::fs::create_dir_all(&hl);
+    let at = chrono::Local::now().format("%Hh%Mm%Ss");
+    crate::library::unique(hl.join(format!("{at} {}.mp4", kind.label())))
 }
 
 fn champion_of(client: &LiveClient, me: &ActivePlayer) -> String {
@@ -237,9 +227,23 @@ struct GameInfo {
     /// Identificador da partida (data/hora local de início).
     id: String,
     started_at: String,
+    started: chrono::DateTime<chrono::Local>,
     player: String,
     champion: String,
     mode: String,
+    /// Pasta da partida, criada só quando o primeiro vídeo é salvo.
+    folder: std::cell::OnceCell<PathBuf>,
+}
+
+impl GameInfo {
+    fn folder(&self, dir: &Path) -> PathBuf {
+        self.folder
+            .get_or_init(|| {
+                let name = crate::library::game_folder_name(&self.champion, &self.started);
+                crate::library::create_game_folder(dir, &name).unwrap_or_else(|_| dir.join(name))
+            })
+            .clone()
+    }
 }
 
 fn save_clip(
@@ -251,7 +255,7 @@ fn save_clip(
     emit: &mut impl FnMut(SessionEvent),
 ) {
     let h = &clip.highlight;
-    let path = clip_path(dir, &info.champion, h.kind);
+    let path = clip_path(&info.folder(dir), h.kind);
     // Duração real: o buffer pode não cobrir todo o pré-roll (início da
     // partida) nem todo o pós-roll (jogo fechou antes).
     let start = rec.buffer_start().map_or(clip.from, |b| b.max(clip.from));
@@ -273,7 +277,7 @@ fn save_clip(
                 duration_secs: secs,
             };
             if let Ok(json) = serde_json::to_string_pretty(&meta) {
-                let _ = std::fs::write(p.with_extension("json"), json);
+                let _ = crate::library::write_meta(&p, &json);
             }
             emit(SessionEvent::HighlightSaved { path: p.clone(), kind: h.kind, seconds: secs });
             if let Some(limit) = limit {
@@ -303,10 +307,9 @@ fn finish_full_game(
         return;
     }
     emit(SessionEvent::FullGameSaving);
-    let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
-    let out = cfg
-        .output_dir
-        .join(format!("{stamp}_{}_Partida_Completa.mp4", sanitize(&info.champion)));
+    let out = crate::library::unique(
+        info.folder(&cfg.output_dir).join(format!("{}.mp4", crate::library::FULL_GAME_KIND)),
+    );
     match crate::capture::remux_file(&cfg.capture.ffmpeg, ts, &out, titles) {
         Ok(p) => {
             let _ = std::fs::remove_file(ts);
@@ -328,7 +331,7 @@ fn finish_full_game(
                 duration_secs: secs,
             };
             if let Ok(json) = serde_json::to_string_pretty(&meta) {
-                let _ = std::fs::write(p.with_extension("json"), json);
+                let _ = crate::library::write_meta(&p, &json);
             }
             emit(SessionEvent::FullGameSaved { path: p.clone(), seconds: secs });
             if let Some(limit) = cfg.storage_limit_bytes {
@@ -387,6 +390,8 @@ pub fn run(
         let info = GameInfo {
             id: now.format("%Y%m%d-%H%M%S").to_string(),
             started_at: now.to_rfc3339(),
+            started: now,
+            folder: std::cell::OnceCell::new(),
             player: if me.riot_id.is_empty() { me.summoner_name.clone() } else { me.riot_id.clone() },
             champion: champion_of(&client, &me),
             mode: client.game_stats().map(|s| s.game_mode).unwrap_or_default(),
@@ -429,21 +434,24 @@ pub fn run(
 
         let enabled = || config().recording_enabled;
         let result = play_game(&cfg, &client, &mut rec, &info, stop, &enabled, &mut emit);
-        let _ = crate::library::write_game_record(
-            &cfg.output_dir,
-            &crate::library::GameRecord {
-                id: info.id.clone(),
-                champion: info.champion.clone(),
-                game_mode: info.mode.clone(),
-                started_at: info.started_at.clone(),
-                ended_at: chrono::Local::now().to_rfc3339(),
-                result,
-            },
-        );
         let titles = rec.as_ref().map(|r| r.audio_tracks.titles()).unwrap_or_default();
         drop(rec); // libera o buffer, encerra o FFmpeg e fecha o arquivo da partida
         if let Some(ts) = full_ts {
             finish_full_game(&cfg, &info, &ts, &titles, rec_started.elapsed(), &mut emit);
+        }
+        // Resumo da partida (só se algo foi gravado: a pasta existe).
+        if let Some(folder) = info.folder.get() {
+            let _ = crate::library::write_game_record(
+                folder,
+                &crate::library::GameRecord {
+                    id: info.id.clone(),
+                    champion: info.champion.clone(),
+                    game_mode: info.mode.clone(),
+                    started_at: info.started_at.clone(),
+                    ended_at: chrono::Local::now().to_rfc3339(),
+                    result,
+                },
+            );
         }
 
         // Espera a API sair do ar para não reprocessar a mesma partida.
@@ -652,9 +660,4 @@ mod tests {
         assert_eq!(c.to, t0 + Duration::from_secs(32));
     }
 
-    #[test]
-    fn file_names_are_safe() {
-        assert_eq!(sanitize("Cho'Gath"), "Cho_Gath");
-        assert_eq!(sanitize("Penta Kill"), "Penta_Kill");
-    }
 }

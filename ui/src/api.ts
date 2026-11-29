@@ -31,6 +31,7 @@ export interface Highlight {
 
 export interface Game {
   id: string;
+  folder: string;
   champion: string;
   gameMode: string;
   startedAt: string;

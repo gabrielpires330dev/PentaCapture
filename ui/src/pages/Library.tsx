@@ -76,6 +76,11 @@ export default function Library({ libraryVersion, openGameId, onOpened }: {
               <Icon d="M15 18l-6-6 6-6" /> Partidas
             </button>
             <div className="row">
+              {open.folder && (
+                <button className="btn" style={{ order: 2 }} onClick={() => api.showInFolder(open.folder)}>
+                  <Icon d="M3 7h6l2 2h10v10H3z" /> Abrir pasta da partida
+                </button>
+              )}
               <div>
                 <h1>
                   {open.champion || "Partida"}{" "}

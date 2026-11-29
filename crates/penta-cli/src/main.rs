@@ -41,6 +41,11 @@ fn parse_types(s: &str) -> Vec<KillType> {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("organize") {
+        let dir = std::path::PathBuf::from(args.get(1).expect("uso: penta-cli organize <pasta>"));
+        println!("{} vídeo(s) movidos para pastas por partida", penta_core::library::migrate_legacy(&dir));
+        return;
+    }
     if args.first().map(String::as_str) == Some("history") {
         match penta_core::lcu::Lcu::new().match_history(5) {
             Ok(list) => {
