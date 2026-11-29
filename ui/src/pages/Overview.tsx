@@ -144,20 +144,54 @@ export default function Overview({ status, activity }: Props) {
           {activity.length === 0 ? (
             <div className="console"><div className="empty">Entre numa partida: os kills e os vídeos salvos aparecem aqui.</div></div>
           ) : (
-            <div className="console">
-              <ul className="feed">
-                {activity.map((a, i) => (
-                  <li key={a.at + "-" + i} className={`feed-${a.level}`}>
-                    <time>{new Date(a.at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</time>
-                    <span className="dot" />
-                    <span>{a.message}</span>
-                  </li>
-                ))}
-              </ul>
-            </div>
+            <div className="console"><Feed items={activity} /></div>
           )}
         </Panel>
       </div>
     </section>
+  );
+}
+
+const ICONS: Record<string, string> = {
+  kill: "M4 20 14 10M14 4l6 6-3 1-4-4zM5 15l4 4",
+  multikill: "M12 3l2.6 5.6 6 .7-4.5 4.1 1.3 6L12 16.4 6.6 19.4l1.3-6L3.4 9.3l6-.7z",
+  saved: "M5 12.5l4.5 4.5L19 7.5",
+  warn: "M12 4 21 20H3zM12 10v4M12 17v.5",
+  error: "M6 6l12 12M18 6 6 18",
+  info: "M12 8v.5M12 11v5",
+};
+
+type Item = Activity & { at: number };
+
+/** Feed da sessão: partidas separadas por divisórias, cada evento com ícone e tempo de jogo. */
+function Feed({ items }: { items: Item[] }) {
+  return (
+    <ol className="feed">
+      {items.map((a, i) => {
+        const clock = new Date(a.at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" });
+        if (a.level === "phase") {
+          return (
+            <li key={a.at + "-" + i} className="feed-phase">
+              <span>{a.message}</span><time>{clock}</time>
+            </li>
+          );
+        }
+        const m = /^\[(\d+:\d{2})\]\s*(.*)$/.exec(a.message);
+        const gameTime = m?.[1];
+        const text = m ? m[2] : a.message;
+        return (
+          <li key={a.at + "-" + i} className={`feed-row feed-${a.level}`}>
+            <time>{clock}</time>
+            <span className="feed-icon" aria-hidden>
+              {a.level !== "skip" && (
+                <svg viewBox="0 0 24 24"><path d={ICONS[a.level] ?? ICONS.info} /></svg>
+              )}
+            </span>
+            <span className="feed-text">{text}</span>
+            {gameTime && <span className="feed-gt" title="Tempo de jogo">{gameTime}</span>}
+          </li>
+        );
+      })}
+    </ol>
   );
 }

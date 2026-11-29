@@ -107,9 +107,9 @@ fn on_session_event(app: &AppHandle, ev: SessionEvent) {
     tray::update(app);
 
     match ev {
-        SessionEvent::WaitingForGame => activity(app, "info", "Aguardando partida"),
+        SessionEvent::WaitingForGame => activity(app, "phase", "Aguardando partida"),
         SessionEvent::GameDetected { champion, mode, .. } => {
-            activity(app, "info", format!("Partida detectada — {champion} ({mode})"))
+            activity(app, "phase", format!("Partida detectada — {champion} ({mode})"))
         }
         SessionEvent::RecordingStarted { encoder, .. } => {
             activity(app, "info", format!("Gravação iniciada ({})", encoder.name()))
@@ -129,7 +129,7 @@ fn on_session_event(app: &AppHandle, ev: SessionEvent) {
             activity(app, "multikill", format!("[{}] {}!", fmt_time(time), kind.label()))
         }
         SessionEvent::Engine(EngineOutput::Finalized(h)) if !h.save => {
-            activity(app, "info", format!("{} não gravado (tipo desativado)", h.kind.label()))
+            activity(app, "skip", format!("{} não gravado (tipo desativado)", h.kind.label()))
         }
         SessionEvent::ClipPending { kind, seconds_left } => activity(
             app,
@@ -147,7 +147,7 @@ fn on_session_event(app: &AppHandle, ev: SessionEvent) {
             let _ = app.emit("library-changed", path.to_string_lossy().to_string());
         }
         SessionEvent::ConnectionLost => activity(app, "warn", "Conexão com o jogo perdida"),
-        SessionEvent::GameEnded => activity(app, "info", "Partida encerrada"),
+        SessionEvent::GameEnded => activity(app, "phase", "Partida encerrada"),
         _ => {}
     }
 }

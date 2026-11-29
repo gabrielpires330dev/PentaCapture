@@ -74,7 +74,7 @@ export interface LibraryStats {
 }
 
 export interface Activity {
-  level: "info" | "kill" | "multikill" | "saved" | "warn" | "error";
+  level: "phase" | "info" | "skip" | "kill" | "multikill" | "saved" | "warn" | "error";
   message: string;
 }
 

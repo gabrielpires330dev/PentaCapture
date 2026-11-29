@@ -51,3 +51,25 @@ mockIPC((cmd, args) => {
     default: return null;
   }
 }, { shouldMockEvents: true });
+
+// Feed de exemplo para a prévia no navegador (mais novo primeiro).
+{
+  const t = Date.now();
+  const ev: [string, string][] = [
+    ["phase", "Aguardando partida"],
+    ["saved", "Partida completa salva (14 min)"],
+    ["info", "Salvando a partida completa..."],
+    ["phase", "Partida encerrada"],
+    ["skip", "Kill não gravado (tipo desativado)"],
+    ["kill", "[12:10] Kill em Kuchu"],
+    ["saved", "Triple Kill salvo"],
+    ["info", "Triple Kill — salvando em ~15s"],
+    ["multikill", "[11:52] Triple Kill!"],
+    ["multikill", "[11:51] Double Kill!"],
+    ["kill", "[11:50] Kill em Poppy Bot"],
+    ["warn", "Conexão com o jogo perdida"],
+    ["info", "Gravação iniciada (NVENC)"],
+    ["phase", "Partida detectada — Jinx (ARAM)"],
+  ];
+  (window as unknown as { __devActivity: unknown }).__devActivity = ev.map(([level, message], i) => ({ level, message, at: t - i * 40000 }));
+}

@@ -31,7 +31,9 @@ export function Icon({ d, size = 18 }: { d: string; size?: number }) {
 export default function App() {
   const [page, setPage] = useState<Page>("overview");
   const [status, setStatus] = useState<Status | null>(null);
-  const [activity, setActivity] = useState<(Activity & { at: number })[]>([]);
+  const [activity, setActivity] = useState<(Activity & { at: number })[]>(
+    () => (window as { __devActivity?: (Activity & { at: number })[] }).__devActivity ?? [],
+  );
   const [libraryVersion, setLibraryVersion] = useState(0);
   const [openGame, setOpenGame] = useState<string | null>(null);
 
