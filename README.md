@@ -6,8 +6,8 @@ conta e sem nuvem.
 
 ## Como funciona
 
-- **Detecção:** Live Client Data API do LoL (`127.0.0.1:2999`). Só conta kills
-  do próprio jogador; cada sequência gera um único vídeo com o tipo final
+- **Detecção:** Live Client Data API do LoL (`127.0.0.1:2999`).  Grava as kills
+  do próprio jogador e a partida completa caso queira ; cada sequência gera um único vídeo com o tipo final
   (Kill, Double, Triple, Quadra ou Penta).
 - **Captura:** Windows Graphics Capture + encoder de hardware (NVENC / AMF, com
   x264 como alternativa) via FFmpeg. Os últimos segundos ficam num buffer em
