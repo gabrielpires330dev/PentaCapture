@@ -1,0 +1,524 @@
+//! Captura contínua: FFmpeg (Windows Graphics Capture + encoder de hardware)
+//! entrega MPEG-TS pelo stdout; mantemos os últimos N segundos em RAM.
+
+pub mod audio;
+pub mod ring;
+
+use std::io::{BufRead, BufReader, Read};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+use ring::{RingBuffer, TS_PACKET};
+
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Encoder {
+    Nvenc,
+    Amf,
+    X264,
+}
+
+impl Encoder {
+    pub fn name(self) -> &'static str {
+        match self {
+            Encoder::Nvenc => "h264_nvenc",
+            Encoder::Amf => "h264_amf",
+            Encoder::X264 => "libx264",
+        }
+    }
+
+    const PRIORITY: [Encoder; 3] = [Encoder::Nvenc, Encoder::Amf, Encoder::X264];
+}
+
+#[derive(Debug, Clone)]
+pub enum Source {
+    /// Janela pelo nome do executável (ex.: `League of Legends.exe`).
+    WindowExe(String),
+    Monitor(u32),
+}
+
+#[derive(Debug, Clone)]
+pub struct CaptureConfig {
+    pub ffmpeg: PathBuf,
+    pub source: Source,
+    pub fps: u32,
+    /// Bitrate de vídeo em Mbps.
+    pub bitrate_mbps: u32,
+    /// Altura de saída (None = nativa). Largura mantém proporção.
+    pub height: Option<u32>,
+    /// Segundos mantidos em memória.
+    pub buffer_secs: u64,
+    /// None = detectar automaticamente.
+    pub encoder: Option<Encoder>,
+    pub audio: AudioConfig,
+}
+
+#[derive(Debug, Clone)]
+pub struct AudioConfig {
+    /// Grava o som do processo do jogo.
+    pub game: bool,
+    pub game_exe: String,
+    pub game_volume: f32,
+    /// Grava o microfone padrão do Windows.
+    pub mic: bool,
+    pub mic_volume: f32,
+}
+
+impl Default for AudioConfig {
+    fn default() -> Self {
+        Self {
+            game: true,
+            game_exe: "League of Legends.exe".into(),
+            game_volume: 1.0,
+            mic: true,
+            mic_volume: 1.0,
+        }
+    }
+}
+
+impl Default for CaptureConfig {
+    fn default() -> Self {
+        Self {
+            ffmpeg: PathBuf::from("ffmpeg"),
+            source: Source::WindowExe("League of Legends.exe".into()),
+            fps: 60,
+            bitrate_mbps: 20,
+            height: None,
+            buffer_secs: 60,
+            encoder: None,
+            audio: AudioConfig::default(),
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum CaptureError {
+    Spawn(String),
+    NoEncoder,
+    NotRunning(String),
+    Save(String),
+}
+
+impl std::fmt::Display for CaptureError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            CaptureError::Spawn(e) => write!(f, "falha ao iniciar FFmpeg: {e}"),
+            CaptureError::NoEncoder => write!(f, "nenhum encoder de vídeo disponível"),
+            CaptureError::NotRunning(e) => write!(f, "captura parada: {e}"),
+            CaptureError::Save(e) => write!(f, "falha ao salvar clipe: {e}"),
+        }
+    }
+}
+
+impl std::error::Error for CaptureError {}
+
+fn command(ffmpeg: &Path) -> Command {
+    let mut c = Command::new(ffmpeg);
+    #[cfg(windows)]
+    c.creation_flags(CREATE_NO_WINDOW);
+    c
+}
+
+/// Testa os encoders em ordem de preferência (hardware primeiro).
+pub fn detect_encoder(ffmpeg: &Path) -> Option<Encoder> {
+    Encoder::PRIORITY.into_iter().find(|enc| {
+        command(ffmpeg)
+            .args(["-hide_banner", "-loglevel", "error", "-f", "lavfi", "-i"])
+            .arg("color=black:s=640x360:r=30")
+            .args(["-frames:v", "5", "-c:v", enc.name(), "-f", "null", "-"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    })
+}
+
+/// Pipes de áudio ativos passados ao FFmpeg.
+#[derive(Debug, Default, Clone)]
+pub struct AudioInputs {
+    pub game: Option<String>,
+    pub mic: Option<String>,
+}
+
+impl AudioInputs {
+    /// Nomes das trilhas na ordem em que são gravadas.
+    pub fn titles(&self) -> Vec<&'static str> {
+        match (&self.game, &self.mic) {
+            (Some(_), Some(_)) => vec!["Jogo + Microfone", "Jogo", "Microfone"],
+            (Some(_), None) => vec!["Jogo"],
+            (None, Some(_)) => vec!["Microfone"],
+            (None, None) => vec![],
+        }
+    }
+}
+
+fn build_args(cfg: &CaptureConfig, enc: Encoder, audio: &AudioInputs) -> Vec<String> {
+    let mut src = match &cfg.source {
+        Source::WindowExe(exe) => format!(
+            "gfxcapture=window_exe={}:capture_cursor=1",
+            exe_pattern(exe)
+        ),
+        Source::Monitor(i) => format!("gfxcapture=monitor_idx={i}:capture_cursor=1"),
+    };
+    src.push_str(&format!(":max_framerate={}", cfg.fps));
+    if let Some(h) = cfg.height {
+        // força tamanho fixo; `resize_mode=scale_aspect` lida com mudanças de janela
+        src.push_str(&format!(":height={h}:width=-2:resize_mode=scale_aspect"));
+    } else {
+        src.push_str(":resize_mode=scale_aspect");
+    }
+    // NVENC/AMF aceitam texturas D3D11 diretamente (sem cópia para a CPU).
+    if enc == Encoder::X264 {
+        src.push_str(",hwdownload,format=bgra,format=yuv420p");
+    }
+    src.push_str("[v]");
+
+    let mut a: Vec<String> = ["-hide_banner", "-loglevel", "warning"].map(String::from).to_vec();
+
+    // Entradas de áudio (PCM bruto via named pipe)
+    let mut idx = 0;
+    let mut add_input = |a: &mut Vec<String>, pipe: &str| {
+        a.extend(
+            ["-thread_queue_size", "4096", "-f", audio::FFMPEG_FORMAT, "-ar", "48000", "-ac", "2", "-i", pipe]
+                .map(String::from),
+        );
+        idx += 1;
+        idx - 1
+    };
+    let game_i = audio.game.as_deref().map(|p| add_input(&mut a, p));
+    let mic_i = audio.mic.as_deref().map(|p| add_input(&mut a, p));
+
+    // Trilhas: 1) mix (o que os players tocam), 2) jogo, 3) microfone.
+    let mut graph = src;
+    let mut tracks: Vec<(&str, &str)> = vec![];
+    let gv = cfg.audio.game_volume;
+    let mv = cfg.audio.mic_volume;
+    match (game_i, mic_i) {
+        (Some(g), Some(m)) => {
+            graph.push_str(&format!(
+                ";[{g}:a]volume={gv:.2},asplit=2[g1][ga];[{m}:a]volume={mv:.2},asplit=2[m1][ma];                 [g1][m1]amix=inputs=2:normalize=0:duration=longest[mix]"
+            ));
+            tracks = vec![("[mix]", "Jogo + Microfone"), ("[ga]", "Jogo"), ("[ma]", "Microfone")];
+        }
+        (Some(g), None) => {
+            graph.push_str(&format!(";[{g}:a]volume={gv:.2}[ga]"));
+            tracks.push(("[ga]", "Jogo"));
+        }
+        (None, Some(m)) => {
+            graph.push_str(&format!(";[{m}:a]volume={mv:.2}[ma]"));
+            tracks.push(("[ma]", "Microfone"));
+        }
+        (None, None) => {}
+    }
+
+    a.extend(["-filter_complex".into(), graph, "-map".into(), "[v]".into()]);
+    for (label, _) in &tracks {
+        a.extend(["-map".into(), label.to_string()]);
+    }
+
+    let b = cfg.bitrate_mbps;
+    let gop = cfg.fps.to_string(); // keyframe a cada 1s
+    a.extend(["-r".into(), cfg.fps.to_string(), "-c:v".into(), enc.name().into()]);
+    let enc_opts: &[&str] = match enc {
+        Encoder::Nvenc => &["-preset", "p4", "-tune", "hq", "-rc", "vbr", "-bf", "0"],
+        Encoder::Amf => &["-quality", "balanced", "-rc", "vbr_peak", "-bf", "0"],
+        Encoder::X264 => &["-preset", "veryfast", "-bf", "0"],
+    };
+    a.extend(enc_opts.iter().map(|s| s.to_string()));
+    a.extend([
+        "-b:v".into(),
+        format!("{b}M"),
+        "-maxrate".into(),
+        format!("{}M", b * 3 / 2),
+        "-bufsize".into(),
+        format!("{}M", b * 2),
+        "-g".into(),
+        gop.clone(),
+        "-keyint_min".into(),
+        gop,
+    ]);
+    if !tracks.is_empty() {
+        a.extend(["-c:a", "aac", "-b:a", "160k"].map(String::from));
+        for (i, (_, title)) in tracks.iter().enumerate() {
+            a.extend([format!("-metadata:s:a:{i}"), format!("title={title}")]);
+        }
+    }
+    a.extend(["-f", "mpegts", "-pat_period", "1", "pipe:1"].map(String::from));
+    a
+}
+
+/// Regex exata e sem diferenciar maiúsculas para o nome do executável.
+/// Caracteres especiais da sintaxe de filtros do FFmpeg são removidos (o `.`
+/// fica sem escape; com as âncoras isso não gera falsos positivos na prática).
+fn exe_pattern(exe: &str) -> String {
+    let body: String = exe
+        .chars()
+        .filter(|c| !":,;'[]\\=".contains(*c))
+        .collect();
+    format!("(?i)^{body}$")
+}
+
+struct Shared {
+    ring: Mutex<RingBuffer>,
+    last_error: Mutex<Vec<String>>,
+}
+
+/// Gravador contínuo. Encerra o FFmpeg ao ser descartado.
+pub struct Recorder {
+    child: Child,
+    shared: Arc<Shared>,
+    reader: Option<JoinHandle<()>>,
+    ffmpeg: PathBuf,
+    pub encoder: Encoder,
+    /// Fontes de áudio efetivamente gravadas.
+    pub audio_tracks: AudioInputs,
+    /// Avisos não fatais (ex.: microfone indisponível).
+    pub warnings: Vec<String>,
+    // Descartados depois do FFmpeg (campos caem após `Drop::drop`).
+    _feeds: Vec<audio::AudioFeed>,
+}
+
+impl Recorder {
+    pub fn start(cfg: &CaptureConfig) -> Result<Recorder, CaptureError> {
+        let enc = match cfg.encoder {
+            Some(e) => e,
+            None => detect_encoder(&cfg.ffmpeg).ok_or(CaptureError::NoEncoder)?,
+        };
+        // Áudio: falhas não impedem a gravação de vídeo, viram avisos.
+        let mut warnings = Vec::new();
+        let mut feeds = Vec::new();
+        let mut inputs = AudioInputs::default();
+        if cfg.audio.game {
+            match audio::find_process(&cfg.audio.game_exe) {
+                Some(pid) => match audio::AudioFeed::start(audio::AudioSource::Process(pid), "game") {
+                    Ok(f) => {
+                        inputs.game = Some(f.pipe_name.clone());
+                        feeds.push(f);
+                    }
+                    Err(e) => warnings.push(format!("áudio do jogo: {e}")),
+                },
+                None => warnings.push(format!("áudio do jogo: processo {} não encontrado", cfg.audio.game_exe)),
+            }
+        }
+        if cfg.audio.mic {
+            match audio::AudioFeed::start(audio::AudioSource::DefaultMic, "mic") {
+                Ok(f) => {
+                    inputs.mic = Some(f.pipe_name.clone());
+                    feeds.push(f);
+                }
+                Err(e) => warnings.push(format!("microfone: {e}")),
+            }
+        }
+
+        let mut child = command(&cfg.ffmpeg)
+            .args(build_args(cfg, enc, &inputs))
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| CaptureError::Spawn(e.to_string()))?;
+
+        // margem de 2s para não cortar o início do pré-roll
+        let shared = Arc::new(Shared {
+            ring: Mutex::new(RingBuffer::new(Duration::from_secs(cfg.buffer_secs + 2))),
+            last_error: Mutex::new(Vec::new()),
+        });
+
+        let stdout = child.stdout.take().unwrap();
+        let s = shared.clone();
+        let reader = std::thread::Builder::new()
+            .name("capture-reader".into())
+            .spawn(move || {
+                let mut r = BufReader::with_capacity(TS_PACKET * 1024, stdout);
+                let mut pkt = [0u8; TS_PACKET];
+                while r.read_exact(&mut pkt).is_ok() {
+                    s.ring.lock().unwrap().push(&pkt, Instant::now());
+                }
+            })
+            .map_err(|e| CaptureError::Spawn(e.to_string()))?;
+
+        let stderr = child.stderr.take().unwrap();
+        let s = shared.clone();
+        std::thread::Builder::new()
+            .name("capture-log".into())
+            .spawn(move || {
+                for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                    let mut l = s.last_error.lock().unwrap();
+                    l.push(line);
+                    if l.len() > 20 {
+                        l.remove(0);
+                    }
+                }
+            })
+            .ok();
+
+        Ok(Recorder {
+            child,
+            shared,
+            reader: Some(reader),
+            ffmpeg: cfg.ffmpeg.clone(),
+            encoder: enc,
+            audio_tracks: inputs,
+            warnings,
+            _feeds: feeds,
+        })
+    }
+
+    /// `Ok(())` enquanto o FFmpeg estiver rodando.
+    pub fn check(&mut self) -> Result<(), CaptureError> {
+        match self.child.try_wait() {
+            Ok(None) => Ok(()),
+            Ok(Some(st)) => Err(CaptureError::NotRunning(format!(
+                "FFmpeg saiu ({st}): {}",
+                self.shared.last_error.lock().unwrap().join(" | ")
+            ))),
+            Err(e) => Err(CaptureError::NotRunning(e.to_string())),
+        }
+    }
+
+    pub fn buffered(&self) -> (Duration, usize) {
+        let r = self.shared.ring.lock().unwrap();
+        (r.span(), r.memory_bytes())
+    }
+
+    /// Altera quantos segundos o buffer retém (ex.: segurar o pré-roll durante
+    /// uma sequência de kills).
+    pub fn set_buffer_secs(&self, secs: u64) {
+        self.shared.ring.lock().unwrap().set_keep(Duration::from_secs(secs + 2));
+    }
+
+    /// Salva em `out` (MP4) tudo a partir de `from`. Escrita atômica: o arquivo
+    /// final só aparece quando estiver completo.
+    pub fn save_since(&self, from: Instant, out: &Path) -> Result<PathBuf, CaptureError> {
+        let data = self
+            .shared
+            .ring
+            .lock()
+            .unwrap()
+            .extract_since(from)
+            .ok_or_else(|| CaptureError::Save("buffer vazio".into()))?;
+        save_ts_as_mp4(&self.ffmpeg, &data, out, &self.audio_tracks.titles())
+    }
+
+    /// Instante mais antigo disponível no buffer.
+    pub fn buffer_start(&self) -> Option<Instant> {
+        self.shared.ring.lock().unwrap().oldest()
+    }
+
+    /// Fim aproximado do que já está no buffer (último keyframe + 1 GOP).
+    pub fn buffer_end(&self) -> Option<Instant> {
+        self.shared.ring.lock().unwrap().newest().map(|t| t + Duration::from_secs(1))
+    }
+
+    /// Salva o intervalo [from, to) disponível no buffer.
+    pub fn save_range(&self, from: Instant, to: Instant, out: &Path) -> Result<PathBuf, CaptureError> {
+        let data = self
+            .shared
+            .ring
+            .lock()
+            .unwrap()
+            .extract_range(from, Some(to))
+            .ok_or_else(|| CaptureError::Save("buffer vazio".into()))?;
+        save_ts_as_mp4(&self.ffmpeg, &data, out, &self.audio_tracks.titles())
+    }
+
+    pub fn save_last(&self, secs: u64, out: &Path) -> Result<PathBuf, CaptureError> {
+        let from = Instant::now()
+            .checked_sub(Duration::from_secs(secs))
+            .unwrap_or_else(Instant::now);
+        self.save_since(from, out)
+    }
+}
+
+impl Drop for Recorder {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        if let Some(r) = self.reader.take() {
+            let _ = r.join();
+        }
+    }
+}
+
+/// Remuxa (sem recodificar) bytes MPEG-TS para MP4.
+pub fn save_ts_as_mp4(
+    ffmpeg: &Path,
+    ts: &[u8],
+    out: &Path,
+    track_titles: &[&str],
+) -> Result<PathBuf, CaptureError> {
+    use std::io::Write;
+    let err = |e: std::io::Error| CaptureError::Save(e.to_string());
+    if let Some(dir) = out.parent() {
+        std::fs::create_dir_all(dir).map_err(err)?;
+    }
+    let tmp = out.with_extension("mp4.part");
+    let mut child = command(ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "mpegts", "-i", "pipe:0"])
+        .args(["-map", "0", "-c", "copy", "-movflags", "+faststart"])
+        .args(track_titles.iter().enumerate().flat_map(|(i, t)| {
+            // MP4 guarda o nome da trilha em `handler_name`
+            [
+                format!("-metadata:s:a:{i}"),
+                format!("title={t}"),
+                format!("-metadata:s:a:{i}"),
+                format!("handler_name={t}"),
+            ]
+        }))
+        .args(["-f", "mp4"])
+        .arg(&tmp)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(err)?;
+    {
+        let mut stdin = child.stdin.take().unwrap();
+        stdin.write_all(ts).map_err(err)?;
+    }
+    let output = child.wait_with_output().map_err(err)?;
+    if !output.status.success() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(CaptureError::Save(String::from_utf8_lossy(&output.stderr).into()));
+    }
+    std::fs::rename(&tmp, out).map_err(err)?;
+    Ok(out.to_path_buf())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exe_pattern_is_anchored() {
+        assert_eq!(exe_pattern("League of Legends.exe"), "(?i)^League of Legends.exe$");
+    }
+
+    #[test]
+    fn args_use_hw_frames_for_nvenc() {
+        let a = build_args(&CaptureConfig::default(), Encoder::Nvenc, &AudioInputs::default());
+        let f = &a[a.iter().position(|x| x == "-filter_complex").unwrap() + 1];
+        assert!(f.starts_with("gfxcapture=window_exe="));
+        assert!(!f.contains("hwdownload"));
+        assert!(a.contains(&"h264_nvenc".to_string()));
+    }
+
+    #[test]
+    fn args_map_three_tracks_with_game_and_mic() {
+        let inputs = AudioInputs { game: Some("pg".into()), mic: Some("pm".into()) };
+        let a = build_args(&CaptureConfig::default(), Encoder::Nvenc, &inputs);
+        let maps: Vec<_> = a.windows(2).filter(|w| w[0] == "-map").map(|w| w[1].clone()).collect();
+        assert_eq!(maps, ["[v]", "[mix]", "[ga]", "[ma]"]);
+        let f = &a[a.iter().position(|x| x == "-filter_complex").unwrap() + 1];
+        assert!(f.contains("[0:a]volume=1.00") && f.contains("[1:a]volume=1.00"));
+    }
+}

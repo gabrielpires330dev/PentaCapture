@@ -1,0 +1,8 @@
+[package]
+name = "penta-cli"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+ctrlc = "3.5.3"
+penta-core = { path = "../penta-core" }

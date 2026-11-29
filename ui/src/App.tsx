@@ -1,0 +1,80 @@
+import { useEffect, useState } from "react";
+import { api, on, type Activity, type Status } from "./api";
+import Overview from "./pages/Overview";
+import Library from "./pages/Library";
+import SettingsPage from "./pages/Settings";
+
+type Page = "overview" | "library" | "settings";
+
+const NAV: { id: Page; label: string; icon: string }[] = [
+  { id: "overview", label: "Visão geral", icon: "M3 12l9-8 9 8M5 10v10h14V10" },
+  { id: "library", label: "Meus highlights", icon: "M4 5h16v14H4zM10 9l5 3-5 3z" },
+  {
+    id: "settings",
+    label: "Configurações",
+    icon: "M12 15a3 3 0 100-6 3 3 0 000 6zM19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z",
+  },
+];
+
+export function Icon({ d, size = 18 }: { d: string; size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor"
+      strokeWidth={1.7} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <path d={d} />
+    </svg>
+  );
+}
+
+export default function App() {
+  const [page, setPage] = useState<Page>("overview");
+  const [status, setStatus] = useState<Status | null>(null);
+  const [activity, setActivity] = useState<(Activity & { at: number })[]>([]);
+  const [libraryVersion, setLibraryVersion] = useState(0);
+
+  useEffect(() => {
+    api.status().then(setStatus);
+    const subs = [
+      on<Status>("status", setStatus),
+      on<Activity>("activity", (a) =>
+        setActivity((prev) => [{ ...a, at: Date.now() }, ...prev].slice(0, 40)),
+      ),
+      on<string>("library-changed", () => setLibraryVersion((v) => v + 1)),
+    ];
+    return () => subs.forEach((p) => p.then((un) => un()));
+  }, []);
+
+  const inGame = status?.connection === "in_game";
+
+  return (
+    <div className="shell">
+      <aside className="sidebar">
+        <div className="brand">
+          <span className="brand-mark" />
+          <span>PentaCapture</span>
+        </div>
+        <nav>
+          {NAV.map((n) => (
+            <button key={n.id} className={`nav-item ${page === n.id ? "active" : ""}`}
+              onClick={() => setPage(n.id)}>
+              <Icon d={n.icon} />
+              {n.label}
+            </button>
+          ))}
+        </nav>
+        <div className={`monitor ${status?.recording ? "rec" : inGame ? "live" : ""}`}>
+          <span className="dot" />
+          {status?.recording ? "Gravando partida" : inGame ? "Partida detectada" : "Monitorando"}
+        </div>
+      </aside>
+
+      <main className="content">
+        {page === "overview" && (
+          <Overview status={status} activity={activity} libraryVersion={libraryVersion}
+            onOpenLibrary={() => setPage("library")} />
+        )}
+        {page === "library" && <Library libraryVersion={libraryVersion} />}
+        {page === "settings" && <SettingsPage />}
+      </main>
+    </div>
+  );
+}

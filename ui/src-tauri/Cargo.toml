@@ -1,0 +1,14 @@
+[package]
+name = "pentacapture"
+version.workspace = true
+edition.workspace = true
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+penta-core = { path = "../../crates/penta-core" }
+tauri = { version = "2", features = ["protocol-asset", "tray-icon"] }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tauri-plugin-dialog = "2"

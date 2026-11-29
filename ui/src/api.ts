@@ -1,0 +1,103 @@
+import { convertFileSrc, invoke } from "@tauri-apps/api/core";
+import { listen, type UnlistenFn } from "@tauri-apps/api/event";
+
+export interface Status {
+  connection: "waiting" | "in_game";
+  recording: boolean;
+  encoder: string;
+  gameAudio: boolean;
+  mic: boolean;
+  player: string;
+  champion: string;
+  mode: string;
+  warnings: string[];
+  error: string | null;
+}
+
+export interface Highlight {
+  path: string;
+  fileName: string;
+  kind: string;
+  kindRank: number;
+  kills: number;
+  champion: string;
+  gameMode: string;
+  recordedAt: string;
+  durationSecs: number;
+  sizeBytes: number;
+  modifiedMs: number;
+}
+
+export interface LibraryStats {
+  count: number;
+  totalBytes: number;
+}
+
+export interface Activity {
+  level: "info" | "kill" | "multikill" | "saved" | "warn" | "error";
+  message: string;
+}
+
+export interface Settings {
+  autoRecord: boolean;
+  events: { kill: boolean; double: boolean; triple: boolean; quadra: boolean; penta: boolean };
+  preRoll: number;
+  postRoll: number;
+  resolution: number | null;
+  fps: number;
+  quality: "low" | "medium" | "high" | "ultra";
+  gameAudio: boolean;
+  gameVolume: number;
+  mic: boolean;
+  micVolume: number;
+  outputDir: string;
+  storageLimitGb: number | null;
+}
+
+export interface Estimate {
+  bitrateMbps: number;
+  bufferRamMb: number;
+  mbPerMinute: number;
+}
+
+export const api = {
+  settings: () => invoke<Settings>("get_settings"),
+  defaultSettings: () => invoke<Settings>("default_settings"),
+  saveSettings: (settings: Settings) => invoke<Settings>("save_settings", { settings }),
+  estimate: (settings: Settings) => invoke<Estimate>("estimate", { settings }),
+  status: () => invoke<Status>("get_status"),
+  outputDir: () => invoke<string>("get_output_dir"),
+  highlights: () => invoke<Highlight[]>("list_highlights"),
+  stats: () => invoke<LibraryStats>("library_stats"),
+  thumbnail: (path: string) => invoke<string>("thumbnail", { path }),
+  remove: (path: string) => invoke<void>("delete_highlight", { path }),
+  showInFolder: (path?: string) => invoke<void>("show_in_folder", { path: path ?? null }),
+};
+
+export const fileUrl = (path: string) => convertFileSrc(path);
+
+export function on<T>(event: string, cb: (payload: T) => void): Promise<UnlistenFn> {
+  return listen<T>(event, (e) => cb(e.payload));
+}
+
+export function formatBytes(n: number): string {
+  if (n < 1024 ** 2) return `${(n / 1024).toFixed(0)} KB`;
+  if (n < 1024 ** 3) return `${(n / 1024 ** 2).toFixed(0)} MB`;
+  return `${(n / 1024 ** 3).toFixed(2)} GB`;
+}
+
+export function formatDuration(s: number): string {
+  if (!s) return "—";
+  const m = Math.floor(s / 60);
+  return `${m}:${String(Math.round(s % 60)).padStart(2, "0")}`;
+}
+
+export function formatDate(h: Highlight): string {
+  const d = h.recordedAt ? new Date(h.recordedAt) : new Date(h.modifiedMs);
+  return d.toLocaleString("pt-BR", {
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}

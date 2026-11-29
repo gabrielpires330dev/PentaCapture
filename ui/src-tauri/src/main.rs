@@ -1,0 +1,290 @@
+// Sem janela de console no executável final.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, RwLock};
+
+use penta_core::library::{self, HighlightItem, LibraryStats};
+use penta_core::session::{self, SessionEvent};
+use penta_core::settings::Settings;
+use penta_core::EngineOutput;
+use serde::Serialize;
+use tauri::{AppHandle, Emitter, Manager, State};
+
+/// Estado exibido na Visão geral.
+#[derive(Debug, Clone, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+struct Status {
+    /// "waiting" | "in_game"
+    connection: String,
+    recording: bool,
+    encoder: String,
+    game_audio: bool,
+    mic: bool,
+    player: String,
+    champion: String,
+    mode: String,
+    /// Última mensagem relevante (para o feed de atividade).
+    warnings: Vec<String>,
+    error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Activity {
+    /// "info" | "kill" | "multikill" | "saved" | "warn" | "error"
+    level: String,
+    message: String,
+}
+
+struct AppState {
+    status: Mutex<Status>,
+    settings: Arc<RwLock<Settings>>,
+    ffmpeg: PathBuf,
+    _stop: Arc<AtomicBool>,
+}
+
+impl AppState {
+    fn output_dir(&self) -> PathBuf {
+        self.settings.read().unwrap().output_dir.clone()
+    }
+}
+
+fn activity(app: &AppHandle, level: &str, message: impl Into<String>) {
+    let _ = app.emit("activity", Activity { level: level.into(), message: message.into() });
+}
+
+fn fmt_time(t: f64) -> String {
+    let s = t.max(0.0) as u64;
+    format!("{:02}:{:02}", s / 60, s % 60)
+}
+
+fn on_session_event(app: &AppHandle, ev: SessionEvent) {
+    let state = app.state::<AppState>();
+    {
+        let mut s = state.status.lock().unwrap();
+        match &ev {
+            SessionEvent::WaitingForGame => {
+                *s = Status { connection: "waiting".into(), ..Default::default() };
+            }
+            SessionEvent::GameDetected { player, champion, mode } => {
+                s.connection = "in_game".into();
+                s.player = player.clone();
+                s.champion = champion.clone();
+                s.mode = mode.clone();
+            }
+            SessionEvent::RecordingStarted { encoder, game_audio, mic, warnings } => {
+                s.recording = true;
+                s.encoder = encoder.name().into();
+                s.game_audio = *game_audio;
+                s.mic = *mic;
+                s.warnings = warnings.clone();
+                s.error = None;
+            }
+            SessionEvent::RecordingFailed(e) => {
+                s.recording = false;
+                s.error = Some(e.clone());
+            }
+            SessionEvent::RecordingDisabled => {
+                s.recording = false;
+                s.error = None;
+            }
+            SessionEvent::GameEnded | SessionEvent::ConnectionLost => {
+                s.recording = false;
+            }
+            _ => {}
+        }
+        let _ = app.emit("status", s.clone());
+    }
+
+    match ev {
+        SessionEvent::WaitingForGame => activity(app, "info", "Aguardando partida"),
+        SessionEvent::GameDetected { champion, mode, .. } => {
+            activity(app, "info", format!("Partida detectada — {champion} ({mode})"))
+        }
+        SessionEvent::RecordingStarted { encoder, .. } => {
+            activity(app, "info", format!("Gravação iniciada ({})", encoder.name()))
+        }
+        SessionEvent::RecordingFailed(e) => activity(app, "error", format!("Falha na gravação: {e}")),
+        SessionEvent::RecordingDisabled => {
+            activity(app, "warn", "Gravação automática desligada nas configurações")
+        }
+        SessionEvent::StorageCleaned { removed } => {
+            activity(app, "warn", format!("{removed} vídeo(s) antigo(s) enviados à Lixeira (limite de armazenamento)"));
+            let _ = app.emit("library-changed", "");
+        }
+        SessionEvent::Engine(EngineOutput::PlayerKill { time, victim }) => {
+            activity(app, "kill", format!("[{}] Kill em {victim}", fmt_time(time)))
+        }
+        SessionEvent::Engine(EngineOutput::PlayerMultikill { time, kind }) => {
+            activity(app, "multikill", format!("[{}] {}!", fmt_time(time), kind.label()))
+        }
+        SessionEvent::Engine(EngineOutput::Finalized(h)) if !h.save => {
+            activity(app, "info", format!("{} não gravado (tipo desativado)", h.kind.label()))
+        }
+        SessionEvent::ClipPending { kind, seconds_left } => activity(
+            app,
+            "info",
+            format!("{} — salvando em ~{:.0}s", kind.label(), seconds_left),
+        ),
+        SessionEvent::HighlightSaved { kind, path, .. } => {
+            activity(app, "saved", format!("{} salvo", kind.label()));
+            let _ = app.emit("library-changed", path.to_string_lossy().to_string());
+        }
+        SessionEvent::SaveFailed(e) => activity(app, "error", format!("Falha ao salvar: {e}")),
+        SessionEvent::ConnectionLost => activity(app, "warn", "Conexão com o jogo perdida"),
+        SessionEvent::GameEnded => activity(app, "info", "Partida encerrada"),
+        _ => {}
+    }
+}
+
+#[tauri::command]
+fn get_status(state: State<AppState>) -> Status {
+    state.status.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn get_output_dir(state: State<AppState>) -> String {
+    state.output_dir().to_string_lossy().to_string()
+}
+
+#[tauri::command]
+async fn list_highlights(state: State<'_, AppState>) -> Result<Vec<HighlightItem>, String> {
+    let dir = state.output_dir();
+    tauri::async_runtime::spawn_blocking(move || library::list(&dir))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn library_stats(state: State<'_, AppState>) -> Result<LibraryStats, String> {
+    let dir = state.output_dir();
+    tauri::async_runtime::spawn_blocking(move || library::stats(&dir))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn thumbnail(state: State<'_, AppState>, path: String) -> Result<String, String> {
+    let (ff, dir) = (state.ffmpeg.clone(), state.output_dir());
+    tauri::async_runtime::spawn_blocking(move || {
+        library::thumbnail(&ff, &dir, Path::new(&path)).map(|p| p.to_string_lossy().to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn delete_highlight(state: State<AppState>, path: String) -> Result<(), String> {
+    library::delete(&state.output_dir(), Path::new(&path))
+}
+
+#[tauri::command]
+fn show_in_folder(state: State<AppState>, path: Option<String>) -> Result<(), String> {
+    let mut cmd = std::process::Command::new("explorer");
+    match path {
+        Some(p) => {
+            if !Path::new(&p).starts_with(state.output_dir()) {
+                return Err("arquivo fora da biblioteca".into());
+            }
+            cmd.arg(format!("/select,{p}"))
+        }
+        None => {
+            let dir = state.output_dir();
+            let _ = std::fs::create_dir_all(&dir);
+            cmd.arg(dir)
+        }
+    };
+    cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Estimate {
+    bitrate_mbps: u32,
+    buffer_ram_mb: u32,
+    /// MB por minuto de vídeo salvo.
+    mb_per_minute: u32,
+}
+
+#[tauri::command]
+fn get_settings(state: State<AppState>) -> Settings {
+    state.settings.read().unwrap().clone()
+}
+
+#[tauri::command]
+fn default_settings() -> Settings {
+    Settings::default()
+}
+
+#[tauri::command]
+fn estimate(settings: Settings) -> Estimate {
+    let s = settings.sanitized();
+    let b = s.bitrate_mbps();
+    Estimate {
+        bitrate_mbps: b,
+        buffer_ram_mb: s.buffer_ram_mb(),
+        mb_per_minute: ((b as f64 + 0.5) / 8.0 * 60.0).round() as u32,
+    }
+}
+
+/// Libera a pasta da biblioteca para o player/miniaturas (protocolo asset).
+fn allow_library(app: &AppHandle, dir: &Path) {
+    let _ = app.asset_protocol_scope().allow_directory(dir, true);
+}
+
+#[tauri::command]
+fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> Result<Settings, String> {
+    let s = settings.sanitized();
+    std::fs::create_dir_all(&s.output_dir)
+        .map_err(|e| format!("não foi possível usar a pasta: {e}"))?;
+    s.save()?;
+    allow_library(&app, &s.output_dir);
+    *state.settings.write().unwrap() = s.clone();
+    Ok(s)
+}
+
+fn main() {
+    let settings = Arc::new(RwLock::new(Settings::load()));
+    let ffmpeg = settings.read().unwrap().to_session_config().capture.ffmpeg;
+    let stop = Arc::new(AtomicBool::new(false));
+
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(AppState {
+            status: Mutex::new(Status { connection: "waiting".into(), ..Default::default() }),
+            settings: settings.clone(),
+            ffmpeg,
+            _stop: stop.clone(),
+        })
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            allow_library(&handle, &settings.read().unwrap().output_dir);
+            let stop = stop.clone();
+            let settings = settings.clone();
+            std::thread::Builder::new().name("session".into()).spawn(move || {
+                session::run(
+                    || settings.read().unwrap().to_session_config(),
+                    &stop,
+                    |ev| on_session_event(&handle, ev),
+                )
+            })?;
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_status,
+            get_output_dir,
+            list_highlights,
+            library_stats,
+            thumbnail,
+            delete_highlight,
+            show_in_folder,
+            get_settings,
+            default_settings,
+            save_settings,
+            estimate
+        ])
+        .run(tauri::generate_context!())
+        .expect("erro ao iniciar o PentaCapture");
+}

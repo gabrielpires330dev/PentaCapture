@@ -1,0 +1,264 @@
+//! Biblioteca de highlights: lista os vídeos da pasta de saída com seus
+//! metadados (`.json` ao lado do `.mp4`), gera miniaturas e remove clipes.
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use serde::{Deserialize, Serialize};
+
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
+
+const THUMB_DIR: &str = ".thumbs";
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HighlightItem {
+    pub path: String,
+    pub file_name: String,
+    /// "Kill", "Double Kill", ... ou "Desconhecido".
+    pub kind: String,
+    /// 1..5 para ordenação/filtro (0 = desconhecido).
+    pub kind_rank: u8,
+    pub kills: u32,
+    pub champion: String,
+    pub game_mode: String,
+    /// RFC 3339; vazio se não houver metadados.
+    pub recorded_at: String,
+    pub duration_secs: f64,
+    pub size_bytes: u64,
+    /// Data de modificação do arquivo (epoch ms) — ordenação de fallback.
+    pub modified_ms: u64,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct Meta {
+    #[serde(default)]
+    kind: String,
+    #[serde(default)]
+    kills: u32,
+    #[serde(default)]
+    champion: String,
+    #[serde(default)]
+    game_mode: String,
+    #[serde(default)]
+    recorded_at: String,
+    #[serde(default)]
+    duration_secs: f64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LibraryStats {
+    pub count: usize,
+    pub total_bytes: u64,
+}
+
+pub fn kind_rank(kind: &str) -> u8 {
+    match kind {
+        "Kill" => 1,
+        "Double Kill" => 2,
+        "Triple Kill" => 3,
+        "Quadra Kill" => 4,
+        "Penta Kill" => 5,
+        _ => 0,
+    }
+}
+
+/// Extrai tipo e campeão do nome `AAAA-MM-DD_HH-MM-SS_Campeao_Tipo_Kill.mp4`
+/// (usado quando o `.json` não existe).
+fn parse_name(stem: &str) -> (String, String) {
+    let parts: Vec<&str> = stem.split('_').collect();
+    if parts.len() >= 4 {
+        let rest = parts[2..].join(" ");
+        for k in ["Double Kill", "Triple Kill", "Quadra Kill", "Penta Kill", "Kill"] {
+            if let Some(champ) = rest.strip_suffix(k) {
+                return (k.to_string(), champ.trim().to_string());
+            }
+        }
+    }
+    ("Desconhecido".into(), String::new())
+}
+
+fn is_inside(dir: &Path, file: &Path) -> bool {
+    match (dir.canonicalize(), file.canonicalize()) {
+        (Ok(d), Ok(f)) => f.starts_with(d),
+        _ => false,
+    }
+}
+
+pub fn list(dir: &Path) -> Vec<HighlightItem> {
+    let Ok(rd) = std::fs::read_dir(dir) else { return vec![] };
+    let mut items: Vec<HighlightItem> = rd
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("mp4")))
+        .filter_map(|p| {
+            let md = std::fs::metadata(&p).ok()?;
+            let stem = p.file_stem()?.to_string_lossy().to_string();
+            let meta: Meta = std::fs::read_to_string(p.with_extension("json"))
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
+            let (kind, champion) = if meta.kind.is_empty() {
+                parse_name(&stem)
+            } else {
+                (meta.kind.clone(), meta.champion.clone())
+            };
+            let modified_ms = md
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| d.as_millis() as u64);
+            Some(HighlightItem {
+                path: p.to_string_lossy().to_string(),
+                file_name: p.file_name()?.to_string_lossy().to_string(),
+                kind_rank: kind_rank(&kind),
+                kind,
+                kills: meta.kills,
+                champion,
+                game_mode: meta.game_mode,
+                recorded_at: meta.recorded_at,
+                duration_secs: meta.duration_secs,
+                size_bytes: md.len(),
+                modified_ms,
+            })
+        })
+        .collect();
+    items.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
+    items
+}
+
+pub fn stats(dir: &Path) -> LibraryStats {
+    let items = list(dir);
+    LibraryStats { count: items.len(), total_bytes: items.iter().map(|i| i.size_bytes).sum() }
+}
+
+fn thumb_path(dir: &Path, video: &Path) -> Option<PathBuf> {
+    Some(dir.join(THUMB_DIR).join(format!("{}.jpg", video.file_stem()?.to_string_lossy())))
+}
+
+/// Gera (ou reaproveita) a miniatura do vídeo. Pega um quadro perto do fim do
+/// pré-roll, onde a ação costuma estar.
+pub fn thumbnail(ffmpeg: &Path, dir: &Path, video: &Path) -> Result<PathBuf, String> {
+    if !is_inside(dir, video) {
+        return Err("arquivo fora da biblioteca".into());
+    }
+    let out = thumb_path(dir, video).ok_or("nome inválido")?;
+    if out.exists() {
+        return Ok(out);
+    }
+    std::fs::create_dir_all(out.parent().unwrap()).map_err(|e| e.to_string())?;
+    hide(&dir.join(THUMB_DIR));
+    let duration = std::fs::read_to_string(video.with_extension("json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<Meta>(&s).ok())
+        .map_or(0.0, |m| m.duration_secs);
+    // ~30s antes do fim (≈ momento do kill), ou 1s para vídeos curtos/sem dados
+    let at = if duration > 35.0 { duration - 30.0 } else { 1.0 };
+    let mut cmd = Command::new(ffmpeg);
+    #[cfg(windows)]
+    cmd.creation_flags(0x0800_0000);
+    let status = cmd
+        .args(["-v", "error", "-y", "-ss", &format!("{at:.1}"), "-i"])
+        .arg(video)
+        .args(["-frames:v", "1", "-vf", "scale=480:-2", "-q:v", "4"])
+        .arg(&out)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map_err(|e| e.to_string())?;
+    if status.success() && out.exists() {
+        Ok(out)
+    } else {
+        Err("falha ao gerar miniatura".into())
+    }
+}
+
+/// Envia o vídeo e seus arquivos auxiliares para a Lixeira.
+pub fn delete(dir: &Path, video: &Path) -> Result<(), String> {
+    if !is_inside(dir, video) {
+        return Err("arquivo fora da biblioteca".into());
+    }
+    let mut files = vec![video.to_path_buf()];
+    for extra in [Some(video.with_extension("json")), thumb_path(dir, video)].into_iter().flatten() {
+        if extra.exists() {
+            files.push(extra);
+        }
+    }
+    trash::delete_all(&files).map_err(|e| e.to_string())
+}
+
+/// Envia os vídeos mais antigos para a Lixeira até a biblioteca caber em
+/// `limit` bytes. `keep` (o vídeo recém-salvo) nunca é removido.
+/// Retorna quantos vídeos foram removidos.
+pub fn enforce_limit(dir: &Path, limit: u64, keep: &Path) -> Result<usize, String> {
+    let mut items = list(dir);
+    let mut total: u64 = items.iter().map(|i| i.size_bytes).sum();
+    items.sort_by_key(|i| i.modified_ms); // mais antigos primeiro
+    let mut removed = 0;
+    for it in items {
+        if total <= limit {
+            break;
+        }
+        let p = Path::new(&it.path);
+        if p == keep {
+            continue;
+        }
+        delete(dir, p)?;
+        total -= it.size_bytes;
+        removed += 1;
+    }
+    Ok(removed)
+}
+
+#[cfg(windows)]
+fn hide(p: &Path) {
+    use std::os::windows::ffi::OsStrExt;
+    let wide: Vec<u16> = p.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    unsafe {
+        windows_sys::Win32::Storage::FileSystem::SetFileAttributesW(
+            wide.as_ptr(),
+            windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_HIDDEN,
+        );
+    }
+}
+
+#[cfg(not(windows))]
+fn hide(_: &Path) {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_file_names() {
+        assert_eq!(
+            parse_name("2026-11-28_21-52-28_Jinx_Penta_Kill"),
+            ("Penta Kill".into(), "Jinx".into())
+        );
+        assert_eq!(parse_name("2026-11-28_21-51-46_Jinx_Kill"), ("Kill".into(), "Jinx".into()));
+        assert_eq!(parse_name("teste_123_1").0, "Desconhecido");
+    }
+
+    #[test]
+    fn lists_and_reads_metadata() {
+        let dir = std::env::temp_dir().join(format!("penta_lib_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("2026-01-01_10-00-00_Ahri_Double_Kill.mp4"), b"x").unwrap();
+        std::fs::write(
+            dir.join("2026-01-01_10-00-00_Ahri_Double_Kill.json"),
+            r#"{"kind":"Double Kill","kills":2,"champion":"Ahri","game_mode":"CLASSIC","recorded_at":"2026-01-01T10:00:00-03:00","duration_secs":95.0}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("notas.txt"), b"x").unwrap();
+        let items = list(&dir);
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].kind, "Double Kill");
+        assert_eq!(items[0].kind_rank, 2);
+        assert_eq!(items[0].champion, "Ahri");
+        assert_eq!(stats(&dir).count, 1);
+        assert!(delete(&dir, Path::new("C:\\Windows\\notepad.exe")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
