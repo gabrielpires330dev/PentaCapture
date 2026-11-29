@@ -23,6 +23,9 @@ pub struct RawEvent {
     pub victim: Option<String>,
     #[serde(rename = "KillStreak", default)]
     pub kill_streak: Option<u8>,
+    /// Só em `GameEnd`: "Win" ou "Lose".
+    #[serde(rename = "Result", default)]
+    pub result: Option<String>,
 }
 
 /// Evento já interpretado e relevante para o motor.

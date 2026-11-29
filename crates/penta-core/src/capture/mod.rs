@@ -59,6 +59,9 @@ pub struct CaptureConfig {
     /// None = detectar automaticamente.
     pub encoder: Option<Encoder>,
     pub audio: AudioConfig,
+    /// Se definido, todo o stream (MPEG-TS) também é gravado neste arquivo —
+    /// usado para salvar a partida completa.
+    pub full_recording: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -95,6 +98,7 @@ impl Default for CaptureConfig {
             buffer_secs: 60,
             encoder: None,
             audio: AudioConfig::default(),
+            full_recording: None,
         }
     }
 }
@@ -333,15 +337,42 @@ impl Recorder {
             last_error: Mutex::new(Vec::new()),
         });
 
+        let mut full = match &cfg.full_recording {
+            Some(path) => {
+                if let Some(d) = path.parent() {
+                    let _ = std::fs::create_dir_all(d);
+                }
+                // Append: se a captura for reiniciada na mesma partida, o
+                // arquivo continua (MPEG-TS aceita concatenação).
+                match std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                    Ok(f) => Some(std::io::BufWriter::with_capacity(4 << 20, f)),
+                    Err(e) => {
+                        warnings.push(format!("partida completa: {e}"));
+                        None
+                    }
+                }
+            }
+            None => None,
+        };
+
         let stdout = child.stdout.take().unwrap();
         let s = shared.clone();
         let reader = std::thread::Builder::new()
             .name("capture-reader".into())
             .spawn(move || {
+                use std::io::Write;
                 let mut r = BufReader::with_capacity(TS_PACKET * 1024, stdout);
                 let mut pkt = [0u8; TS_PACKET];
                 while r.read_exact(&mut pkt).is_ok() {
+                    if let Some(f) = full.as_mut() {
+                        if f.write_all(&pkt).is_err() {
+                            full = None; // disco cheio etc.: segue só com o buffer
+                        }
+                    }
                     s.ring.lock().unwrap().push(&pkt, Instant::now());
+                }
+                if let Some(mut f) = full {
+                    let _ = f.flush();
                 }
             })
             .map_err(|e| CaptureError::Spawn(e.to_string()))?;
@@ -450,6 +481,42 @@ impl Drop for Recorder {
 }
 
 /// Remuxa (sem recodificar) bytes MPEG-TS para MP4.
+/// Remuxa (sem recodificar) um arquivo MPEG-TS para MP4, com escrita atômica.
+pub fn remux_file(
+    ffmpeg: &Path,
+    ts: &Path,
+    out: &Path,
+    track_titles: &[&str],
+) -> Result<PathBuf, CaptureError> {
+    let err = |e: std::io::Error| CaptureError::Save(e.to_string());
+    let tmp = out.with_extension("mp4.part");
+    let output = command(ffmpeg)
+        .args(["-hide_banner", "-loglevel", "error", "-y", "-f", "mpegts", "-i"])
+        .arg(ts)
+        .args(["-map", "0", "-c", "copy", "-movflags", "+faststart"])
+        .args(track_titles.iter().enumerate().flat_map(|(i, t)| {
+            [
+                format!("-metadata:s:a:{i}"),
+                format!("title={t}"),
+                format!("-metadata:s:a:{i}"),
+                format!("handler_name={t}"),
+            ]
+        }))
+        .args(["-f", "mp4"])
+        .arg(&tmp)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .output()
+        .map_err(err)?;
+    if !output.status.success() {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(CaptureError::Save(String::from_utf8_lossy(&output.stderr).into()));
+    }
+    std::fs::rename(&tmp, out).map_err(err)?;
+    Ok(out.to_path_buf())
+}
+
 pub fn save_ts_as_mp4(
     ffmpeg: &Path,
     ts: &[u8],

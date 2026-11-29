@@ -1,13 +1,16 @@
 import { useEffect, useState } from "react";
 import { api, on, type Activity, type Status } from "./api";
 import Overview from "./pages/Overview";
+import { Led } from "./components/controls";
 import Library from "./pages/Library";
 import SettingsPage from "./pages/Settings";
+import History from "./pages/History";
 
-type Page = "overview" | "library" | "settings";
+type Page = "overview" | "history" | "library" | "settings";
 
 const NAV: { id: Page; label: string; icon: string }[] = [
-  { id: "overview", label: "Visão geral", icon: "M3 12l9-8 9 8M5 10v10h14V10" },
+  { id: "overview", label: "Painel de gravação", icon: "M3 12l9-8 9 8M5 10v10h14V10" },
+  { id: "history", label: "Histórico de partidas", icon: "M12 7v5l3 2M3 12a9 9 0 109-9 9 9 0 00-7 3.3M3 4v4h4" },
   { id: "library", label: "Meus highlights", icon: "M4 5h16v14H4zM10 9l5 3-5 3z" },
   {
     id: "settings",
@@ -30,6 +33,7 @@ export default function App() {
   const [status, setStatus] = useState<Status | null>(null);
   const [activity, setActivity] = useState<(Activity & { at: number })[]>([]);
   const [libraryVersion, setLibraryVersion] = useState(0);
+  const [openGame, setOpenGame] = useState<string | null>(null);
 
   useEffect(() => {
     api.status().then(setStatus);
@@ -61,18 +65,22 @@ export default function App() {
             </button>
           ))}
         </nav>
-        <div className={`monitor ${status?.recording ? "rec" : inGame ? "live" : ""}`}>
-          <span className="dot" />
+        <div className={`monitor ${status?.recording ? "rec" : ""}`}>
+          <Led on={!!status?.recording || inGame} tone={status?.recording ? "red" : "cyan"} pulse={status?.recording} />
           {status?.recording ? "Gravando partida" : inGame ? "Partida detectada" : "Monitorando"}
         </div>
       </aside>
 
       <main className="content">
         {page === "overview" && (
-          <Overview status={status} activity={activity} libraryVersion={libraryVersion}
-            onOpenLibrary={() => setPage("library")} />
+          <Overview status={status} activity={activity} />
         )}
-        {page === "library" && <Library libraryVersion={libraryVersion} />}
+        {page === "history" && (
+          <History onOpenGame={(id) => { setOpenGame(id); setPage("library"); }} />
+        )}
+        {page === "library" && (
+          <Library libraryVersion={libraryVersion} openGameId={openGame} onOpened={() => setOpenGame(null)} />
+        )}
         {page === "settings" && <SettingsPage />}
       </main>
     </div>

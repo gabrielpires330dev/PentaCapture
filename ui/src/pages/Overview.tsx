@@ -1,112 +1,158 @@
-import { useEffect, useState } from "react";
-import { api, formatBytes, type Activity, type Highlight, type LibraryStats, type Status } from "../api";
-import HighlightCard from "../components/HighlightCard";
-import Player from "../components/Player";
+import { useEffect, useRef, useState } from "react";
+import { api, modeLabel, type Activity, type Settings, type Status } from "../api";
+import { Led, LedButton, Panel, PowerButton, Rocker, TickSlider } from "../components/controls";
 
 interface Props {
   status: Status | null;
   activity: (Activity & { at: number })[];
-  libraryVersion: number;
-  onOpenLibrary: () => void;
 }
 
-function StatusTile({ label, value, detail, tone }: {
-  label: string; value: string; detail?: string; tone: "ok" | "live" | "idle" | "bad";
-}) {
-  return (
-    <div className="tile">
-      <div className="tile-label"><span className={`pip ${tone}`} />{label}</div>
-      <div className="tile-value">{value}</div>
-      {detail && <div className="tile-detail">{detail}</div>}
-    </div>
-  );
-}
+const EVENTS: { key: keyof Settings["events"]; label: string; sub: string }[] = [
+  { key: "kill", label: "Kill", sub: "1 abate" },
+  { key: "double", label: "Double", sub: "2 seguidos" },
+  { key: "triple", label: "Triple", sub: "3 seguidos" },
+  { key: "quadra", label: "Quadra", sub: "4 seguidos" },
+  { key: "penta", label: "Penta", sub: "5 seguidos" },
+];
 
-export default function Overview({ status, activity, libraryVersion, onOpenLibrary }: Props) {
-  const [stats, setStats] = useState<LibraryStats | null>(null);
-  const [recent, setRecent] = useState<Highlight[]>([]);
-  const [playing, setPlaying] = useState<Highlight | null>(null);
+export default function Overview({ status, activity }: Props) {
+  const [s, setS] = useState<Settings | null>(null);
+  const [saveState, setSaveState] = useState<"idle" | "saved" | "error">("idle");
+  const timer = useRef<number>(0);
 
   useEffect(() => {
-    api.stats().then(setStats);
-    api.highlights().then((l) => setRecent(l.slice(0, 4)));
-  }, [libraryVersion]);
+    api.settings().then(setS);
+  }, []);
+
+  /** Altera e salva na hora (é um painel de controle, não um formulário). */
+  async function apply(next: Settings) {
+    setS(next);
+    try {
+      setS(await api.saveSettings(next));
+      setSaveState("saved");
+    } catch {
+      setSaveState("error");
+    }
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setSaveState("idle"), 2500);
+  }
+
+  if (!s) return <section className="page"><p className="muted">Carregando...</p></section>;
 
   const inGame = status?.connection === "in_game";
-  const audio = status
-    ? [status.gameAudio && "jogo", status.mic && "microfone"].filter(Boolean).join(" + ") || "sem áudio"
-    : "";
+  const recording = !!status?.recording;
+  const anyEvent = Object.values(s.events).some(Boolean);
 
   return (
     <section className="page">
-      <header className="page-head">
-        <h1>Visão geral</h1>
-        <p className="muted">O PentaCapture grava sozinho os seus melhores momentos.</p>
+      <header className="page-head row">
+        <div>
+          <h1>Painel de gravação</h1>
+          <p className="muted">
+            {saveState === "saved" && <span className="toast ok">Salvo. Vale a partir da próxima partida.</span>}
+            {saveState === "error" && <span className="toast bad">Não foi possível salvar. Tente de novo.</span>}
+            {saveState === "idle" && "Escolha o que gravar. As mudanças são salvas na hora."}
+          </p>
+        </div>
+        <div className="status-strip" aria-live="polite">
+          <span className="status-item on"><Led on />App ativo</span>
+          <span className={`status-item ${inGame ? "on" : ""}`}><Led on={inGame} />
+            {inGame ? `${status?.champion} · ${modeLabel(status?.mode ?? "")}` : "Aguardando partida"}
+          </span>
+          <span className={`status-item ${recording ? "on" : ""}`}><Led on={recording} tone="red" pulse />
+            {recording ? "Gravando" : "Sem gravar"}
+          </span>
+        </div>
       </header>
 
-      <div className="tiles">
-        <StatusTile label="Aplicativo" value="Ativo" detail="Monitorando em segundo plano" tone="ok" />
-        <StatusTile
-          label="League of Legends"
-          value={inGame ? "Em partida" : "Aguardando"}
-          detail={inGame ? `${status?.champion} · ${status?.mode}` : "Entre numa partida para começar"}
-          tone={inGame ? "live" : "idle"}
-        />
-        <StatusTile
-          label="Gravação"
-          value={status?.error ? "Falhou" : status?.recording ? "Gravando" : "Parada"}
-          detail={status?.error ?? (status?.recording ? `${status.encoder} · ${audio}` : "Inicia com a partida")}
-          tone={status?.error ? "bad" : status?.recording ? "live" : "idle"}
-        />
-        <StatusTile
-          label="Highlights salvos"
-          value={stats ? String(stats.count) : "—"}
-          detail={stats ? `${formatBytes(stats.totalBytes)} em disco` : undefined}
-          tone="ok"
-        />
-      </div>
+      {status?.error && <div className="notice bad">Falha na gravação: {status.error}</div>}
+      {status?.warnings?.length ? <div className="notice">{status.warnings.join(" · ")}</div> : null}
 
-      {status?.warnings?.length ? (
-        <div className="notice">{status.warnings.join(" · ")}</div>
-      ) : null}
-
-      <div className="overview-grid">
-        <div className="panel">
-          <div className="panel-head">
-            <h2>Últimos highlights</h2>
-            {recent.length > 0 && <button className="link" onClick={onOpenLibrary}>Ver todos</button>}
+      <div className="deck">
+        <Panel className="power-panel">
+          <PowerButton label="Gravação automática" on={s.autoRecord}
+            onChange={(v) => apply({ ...s, autoRecord: v })} />
+          <div className={`power-state ${s.autoRecord ? "on" : ""}`}>
+            {s.autoRecord ? "Gravação automática ligada" : "Gravação automática desligada"}
           </div>
-          {recent.length === 0 ? (
-            <div className="empty">
-              Nenhum highlight ainda. Jogue uma partida e eles aparecem aqui automaticamente.
-            </div>
-          ) : (
-            <div className="recent">
-              {recent.map((h) => (
-                <HighlightCard key={h.path} item={h} onPlay={setPlaying} compact />
+          <p className="power-detail">
+            {s.autoRecord
+              ? "Os momentos escolhidos ao lado são salvos sozinhos durante a partida."
+              : "O app acompanha as partidas, mas não grava nada."}
+          </p>
+          <hr className="glow-line" />
+          <dl className="engine-info">
+            <div><dt>Encoder</dt><dd>{status?.encoder || "detectado na partida"}</dd></div>
+            <div><dt>Áudio</dt><dd>{[s.gameAudio && "jogo", s.mic && "microfone"].filter(Boolean).join(" + ") || "desligado"}</dd></div>
+            <div><dt>Vídeo</dt><dd>{s.resolution ? `${s.resolution}p` : "resolução do jogo"} · {s.fps} fps</dd></div>
+          </dl>
+        </Panel>
+
+        <div className="deck-col">
+          <Panel title="O que gravar">
+            <div className="events-grid">
+              {EVENTS.map((e) => (
+                <LedButton key={e.key} on={s.events[e.key]} sub={e.sub} disabled={!s.autoRecord}
+                  onChange={(v) => apply({ ...s, events: { ...s.events, [e.key]: v } })}>
+                  {e.label}
+                </LedButton>
               ))}
             </div>
-          )}
+            <p className="panel-note">
+              {anyEvent
+                ? "Cada sequência vira um vídeo só, com o tipo final: um penta não gera também double, triple e quadra."
+                : "Nenhum tipo selecionado: nenhum highlight será salvo."}
+            </p>
+            <div className="option-row" style={{ marginTop: 18 }}>
+              <div>
+                <div className="option-title">Gravar a partida inteira</div>
+                <div className="option-hint">
+                  Além dos highlights, salva a partida do início ao fim. Ocupa vários GB por partida.
+                </div>
+              </div>
+              <Rocker label="Gravar a partida inteira" on={s.recordFullGame} disabled={!s.autoRecord}
+                onChange={(v) => apply({ ...s, recordFullGame: v })} />
+            </div>
+          </Panel>
+
+          <Panel title="Duração dos highlights">
+            <div className="timing">
+              <div>
+                <div className="timing-label">Antes do primeiro kill</div>
+                <div className="timing-hint">O que aconteceu até a jogada.</div>
+                <TickSlider label="Segundos antes do kill" value={s.preRoll} min={5} max={120} step={5} unit="s"
+                  onChange={(v) => setS({ ...s, preRoll: v })}
+                  onCommit={(v) => apply({ ...s, preRoll: v })} />
+              </div>
+              <div>
+                <div className="timing-label">Depois do último kill</div>
+                <div className="timing-hint">A reação depois da jogada.</div>
+                <TickSlider label="Segundos depois do kill" value={s.postRoll} min={5} max={60} step={5} unit="s"
+                  onChange={(v) => setS({ ...s, postRoll: v })}
+                  onCommit={(v) => apply({ ...s, postRoll: v })} />
+              </div>
+            </div>
+          </Panel>
         </div>
 
-        <div className="panel">
-          <div className="panel-head"><h2>Atividade</h2></div>
+        <Panel title="Atividade" className="deck-wide" aside={<span className="muted-inline">Eventos desta sessão</span>}>
           {activity.length === 0 ? (
-            <div className="empty">Os eventos da partida aparecem aqui.</div>
+            <div className="console"><div className="empty">Entre numa partida: os kills e os vídeos salvos aparecem aqui.</div></div>
           ) : (
-            <ul className="feed">
-              {activity.map((a, i) => (
-                <li key={a.at + "-" + i} className={`feed-${a.level}`}>
-                  <time>{new Date(a.at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</time>
-                  {a.message}
-                </li>
-              ))}
-            </ul>
+            <div className="console">
+              <ul className="feed">
+                {activity.map((a, i) => (
+                  <li key={a.at + "-" + i} className={`feed-${a.level}`}>
+                    <time>{new Date(a.at).toLocaleTimeString("pt-BR", { hour: "2-digit", minute: "2-digit" })}</time>
+                    <span className="dot" />
+                    <span>{a.message}</span>
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
-        </div>
+        </Panel>
       </div>
-
-      {playing && <Player item={playing} onClose={() => setPlaying(null)} />}
     </section>
   );
 }

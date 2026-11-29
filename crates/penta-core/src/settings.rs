@@ -58,6 +58,8 @@ pub struct Settings {
     pub output_dir: PathBuf,
     /// Limite da biblioteca em GB (None = sem limite).
     pub storage_limit_gb: Option<f64>,
+    /// Grava também a partida inteira (além dos highlights).
+    pub record_full_game: bool,
 }
 
 impl Default for Settings {
@@ -65,8 +67,8 @@ impl Default for Settings {
         Self {
             auto_record: true,
             events: Events::default(),
-            pre_roll: 60,
-            post_roll: 30,
+            pre_roll: 15,
+            post_roll: 15,
             resolution: None,
             fps: 60,
             quality: Quality::High,
@@ -76,6 +78,7 @@ impl Default for Settings {
             mic_volume: 100,
             output_dir: SessionConfig::default().output_dir,
             storage_limit_gb: None,
+            record_full_game: false,
         }
     }
 }
@@ -187,6 +190,7 @@ impl Settings {
             post_roll: self.post_roll as f64,
             output_dir: self.output_dir.clone(),
             storage_limit_bytes: self.storage_limit_gb.map(|gb| (gb * 1024f64.powi(3)) as u64),
+            record_full_game: self.record_full_game,
         }
     }
 }
@@ -198,7 +202,7 @@ mod tests {
     #[test]
     fn defaults_match_project_spec() {
         let s = Settings::default();
-        assert_eq!((s.pre_roll, s.post_roll, s.fps), (60, 30, 60));
+        assert_eq!((s.pre_roll, s.post_roll, s.fps), (15, 15, 60));
         assert_eq!(s.bitrate_mbps(), 20);
         assert_eq!(s.enabled_types().len(), 5);
     }
@@ -222,7 +226,7 @@ mod tests {
     fn partial_json_keeps_defaults() {
         let s: Settings = serde_json::from_str(r#"{"preRoll": 20, "events": {"kill": false}}"#).unwrap();
         assert_eq!(s.pre_roll, 20);
-        assert_eq!(s.post_roll, 30);
+        assert_eq!(s.post_roll, 15);
         assert!(!s.events.kill && s.events.penta);
     }
 

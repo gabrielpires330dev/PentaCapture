@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { api, fileUrl, formatDate, type Highlight } from "../api";
 import { Icon } from "../App";
-import { KIND_CLASS } from "./HighlightCard";
+import { KindTag } from "./HighlightCard";
 
 export default function Player({ item, onClose }: { item: Highlight; onClose: () => void }) {
   useEffect(() => {
@@ -15,7 +15,7 @@ export default function Player({ item, onClose }: { item: Highlight; onClose: ()
       <div className="player" onClick={(e) => e.stopPropagation()}>
         <video src={fileUrl(item.path)} controls autoPlay />
         <footer>
-          <span className={`badge static ${KIND_CLASS[item.kindRank]}`}>{item.kind}</span>
+          <span style={{ position: "relative", display: "inline-flex" }}><KindTag kind={item.kind} rank={item.kindRank} /></span>
           <strong>{item.champion}</strong>
           <span className="muted">{formatDate(item)}</span>
           <span className="spacer" />

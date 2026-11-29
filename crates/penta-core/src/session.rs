@@ -26,6 +26,8 @@ pub struct SessionConfig {
     pub recording_enabled: bool,
     /// Limite da biblioteca; os vídeos mais antigos vão para a Lixeira.
     pub storage_limit_bytes: Option<u64>,
+    /// Além dos highlights, grava a partida inteira num MP4.
+    pub record_full_game: bool,
 }
 
 impl Default for SessionConfig {
@@ -34,10 +36,11 @@ impl Default for SessionConfig {
         Self {
             engine: EngineConfig::default(),
             capture: CaptureConfig::default(),
-            pre_roll: 60.0,
-            post_roll: 30.0,
+            pre_roll: 15.0,
+            post_roll: 15.0,
             output_dir: PathBuf::from(home).join("Videos").join("PentaCapture"),
             recording_enabled: true,
+            record_full_game: false,
             storage_limit_bytes: None,
         }
     }
@@ -57,6 +60,9 @@ pub enum SessionEvent {
     Engine(EngineOutput),
     ClipPending { kind: KillType, seconds_left: f64 },
     HighlightSaved { path: PathBuf, kind: KillType, seconds: f64 },
+    /// Convertendo a gravação da partida completa (pode levar alguns segundos).
+    FullGameSaving,
+    FullGameSaved { path: PathBuf, seconds: f64 },
     SaveFailed(String),
     ConnectionLost,
     GameEnded,
@@ -65,6 +71,9 @@ pub enum SessionEvent {
 /// Metadados gravados ao lado de cada vídeo (`.json`), usados pela biblioteca.
 #[derive(Debug, Clone, Serialize)]
 pub struct ClipMetadata {
+    /// Partida a que o clipe pertence (ver `library::GameRecord`).
+    pub game_id: String,
+    pub game_started_at: String,
     pub kind: String,
     pub kills: u32,
     pub champion: String,
@@ -225,6 +234,9 @@ fn champion_of(client: &LiveClient, me: &ActivePlayer) -> String {
 }
 
 struct GameInfo {
+    /// Identificador da partida (data/hora local de início).
+    id: String,
+    started_at: String,
     player: String,
     champion: String,
     mode: String,
@@ -248,6 +260,8 @@ fn save_clip(
         Ok(p) => {
             let secs = end.saturating_duration_since(start).as_secs_f64().round();
             let meta = ClipMetadata {
+                game_id: info.id.clone(),
+                game_started_at: info.started_at.clone(),
                 kind: h.kind.label().into(),
                 kills: h.kills,
                 champion: info.champion.clone(),
@@ -271,6 +285,62 @@ fn save_clip(
             }
         }
         Err(e) => emit(SessionEvent::SaveFailed(e.to_string())),
+    }
+}
+
+/// Converte a gravação contínua (`.ts`) no MP4 da partida completa.
+fn finish_full_game(
+    cfg: &SessionConfig,
+    info: &GameInfo,
+    ts: &Path,
+    titles: &[&str],
+    elapsed: Duration,
+    emit: &mut impl FnMut(SessionEvent),
+) {
+    let size = std::fs::metadata(ts).map(|m| m.len()).unwrap_or(0);
+    if size < 1024 * 1024 {
+        let _ = std::fs::remove_file(ts);
+        return;
+    }
+    emit(SessionEvent::FullGameSaving);
+    let stamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
+    let out = cfg
+        .output_dir
+        .join(format!("{stamp}_{}_Partida_Completa.mp4", sanitize(&info.champion)));
+    match crate::capture::remux_file(&cfg.capture.ffmpeg, ts, &out, titles) {
+        Ok(p) => {
+            let _ = std::fs::remove_file(ts);
+            if let Some(d) = ts.parent() {
+                let _ = std::fs::remove_dir(d); // só remove se estiver vazia
+            }
+            let secs = elapsed.as_secs_f64().round();
+            let meta = ClipMetadata {
+                game_id: info.id.clone(),
+                game_started_at: info.started_at.clone(),
+                kind: crate::library::FULL_GAME_KIND.into(),
+                kills: 0,
+                champion: info.champion.clone(),
+                player: info.player.clone(),
+                game_mode: info.mode.clone(),
+                recorded_at: chrono::Local::now().to_rfc3339(),
+                first_kill_game_time: 0.0,
+                last_kill_game_time: 0.0,
+                duration_secs: secs,
+            };
+            if let Ok(json) = serde_json::to_string_pretty(&meta) {
+                let _ = std::fs::write(p.with_extension("json"), json);
+            }
+            emit(SessionEvent::FullGameSaved { path: p.clone(), seconds: secs });
+            if let Some(limit) = cfg.storage_limit_bytes {
+                if let Ok(n) = crate::library::enforce_limit(&cfg.output_dir, limit, &p) {
+                    if n > 0 {
+                        emit(SessionEvent::StorageCleaned { removed: n });
+                    }
+                }
+            }
+        }
+        // O .ts fica na pasta `.recording` para não perder a partida.
+        Err(e) => emit(SessionEvent::SaveFailed(format!("partida completa: {e}"))),
     }
 }
 
@@ -313,7 +383,10 @@ pub fn run(
             }
         };
         let mut cfg = config();
+        let now = chrono::Local::now();
         let info = GameInfo {
+            id: now.format("%Y%m%d-%H%M%S").to_string(),
+            started_at: now.to_rfc3339(),
             player: if me.riot_id.is_empty() { me.summoner_name.clone() } else { me.riot_id.clone() },
             champion: champion_of(&client, &me),
             mode: client.game_stats().map(|s| s.game_mode).unwrap_or_default(),
@@ -325,6 +398,10 @@ pub fn run(
         });
 
         cfg.capture.buffer_secs = cfg.pre_roll.ceil() as u64;
+        let full_ts = (cfg.recording_enabled && cfg.record_full_game)
+            .then(|| cfg.output_dir.join(".recording").join(format!("{}.ts", info.id)));
+        cfg.capture.full_recording = full_ts.clone();
+        let rec_started = Instant::now();
         let started = if cfg.recording_enabled {
             Some(start_recorder(&mut cfg.capture, Duration::from_secs(90), stop))
         } else {
@@ -350,8 +427,23 @@ pub fn run(
             },
         };
 
-        play_game(&cfg, &client, &mut rec, &info, stop, &mut emit);
-        drop(rec); // libera o buffer e encerra o FFmpeg
+        let result = play_game(&cfg, &client, &mut rec, &info, stop, &mut emit);
+        let _ = crate::library::write_game_record(
+            &cfg.output_dir,
+            &crate::library::GameRecord {
+                id: info.id.clone(),
+                champion: info.champion.clone(),
+                game_mode: info.mode.clone(),
+                started_at: info.started_at.clone(),
+                ended_at: chrono::Local::now().to_rfc3339(),
+                result,
+            },
+        );
+        let titles = rec.as_ref().map(|r| r.audio_tracks.titles()).unwrap_or_default();
+        drop(rec); // libera o buffer, encerra o FFmpeg e fecha o arquivo da partida
+        if let Some(ts) = full_ts {
+            finish_full_game(&cfg, &info, &ts, &titles, rec_started.elapsed(), &mut emit);
+        }
 
         // Espera a API sair do ar para não reprocessar a mesma partida.
         while client.game_stats().is_ok() && !stop.load(Ordering::Relaxed) {
@@ -367,8 +459,9 @@ fn play_game(
     info: &GameInfo,
     stop: &AtomicBool,
     emit: &mut impl FnMut(SessionEvent),
-) {
+) -> Option<String> {
     let names = [info.player.as_str()];
+    let mut result: Option<String> = None;
     let mut engine = HighlightEngine::new(cfg.engine.clone(), &names);
     let mut planner = ClipPlanner::new(cfg.pre_roll, cfg.post_roll);
     let mut failures = 0;
@@ -391,7 +484,7 @@ fn play_game(
                 }
             }
             flush_all(&mut planner, rec, emit);
-            return;
+            return result;
         }
 
         // Captura caiu (ex.: janela do jogo fechou) → salva o que der.
@@ -405,7 +498,7 @@ fn play_game(
                 }
                 flush_all(&mut planner, rec, emit);
                 emit(SessionEvent::GameEnded);
-                return;
+                return result;
             }
         }
 
@@ -427,13 +520,22 @@ fn play_game(
                         emit(SessionEvent::Engine(o));
                     }
                     flush_all(&mut planner, rec, emit);
-                    return;
+                    return result;
                 }
                 sleep(Duration::from_secs(1));
                 continue;
             }
         };
         planner.sync(stats.game_time, now);
+        if let Some(r) = data
+            .events
+            .iter()
+            .rev()
+            .find(|e| e.name == "GameEnd")
+            .and_then(|e| e.result.clone())
+        {
+            result = Some(r);
+        }
 
         let mut ended = false;
         for o in engine.process(&data.events, stats.game_time) {
@@ -473,7 +575,7 @@ fn play_game(
         if ended {
             flush_all(&mut planner, rec, emit);
             emit(SessionEvent::GameEnded);
-            return;
+            return result;
         }
         sleep(Duration::from_millis(500));
     }

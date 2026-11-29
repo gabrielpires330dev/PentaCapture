@@ -5,7 +5,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
 
-use penta_core::library::{self, HighlightItem, LibraryStats};
+use penta_core::lcu::{Lcu, MatchSummary};
+use penta_core::library::{self, GameGroup, HighlightItem, LibraryStats};
 use penta_core::session::{self, SessionEvent};
 use penta_core::settings::Settings;
 use penta_core::EngineOutput;
@@ -41,6 +42,7 @@ struct Activity {
 struct AppState {
     status: Mutex<Status>,
     settings: Arc<RwLock<Settings>>,
+    lcu: Arc<Lcu>,
     ffmpeg: PathBuf,
     _stop: Arc<AtomicBool>,
 }
@@ -133,6 +135,11 @@ fn on_session_event(app: &AppHandle, ev: SessionEvent) {
             let _ = app.emit("library-changed", path.to_string_lossy().to_string());
         }
         SessionEvent::SaveFailed(e) => activity(app, "error", format!("Falha ao salvar: {e}")),
+        SessionEvent::FullGameSaving => activity(app, "info", "Salvando a partida completa..."),
+        SessionEvent::FullGameSaved { path, seconds } => {
+            activity(app, "saved", format!("Partida completa salva ({:.0} min)", seconds / 60.0));
+            let _ = app.emit("library-changed", path.to_string_lossy().to_string());
+        }
         SessionEvent::ConnectionLost => activity(app, "warn", "Conexão com o jogo perdida"),
         SessionEvent::GameEnded => activity(app, "info", "Partida encerrada"),
         _ => {}
@@ -155,6 +162,42 @@ async fn list_highlights(state: State<'_, AppState>) -> Result<Vec<HighlightItem
     tauri::async_runtime::spawn_blocking(move || library::list(&dir))
         .await
         .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+async fn list_games(state: State<'_, AppState>) -> Result<Vec<GameGroup>, String> {
+    let dir = state.output_dir();
+    tauri::async_runtime::spawn_blocking(move || library::list_games(&dir))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HistoryEntry {
+    #[serde(flatten)]
+    m: MatchSummary,
+    /// Partida com highlights gravados pelo PentaCapture, se houver.
+    recorded_game_id: Option<String>,
+}
+
+#[tauri::command]
+async fn match_history(state: State<'_, AppState>) -> Result<Vec<HistoryEntry>, String> {
+    let dir = state.output_dir();
+    let lcu = state.lcu.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let list = lcu.match_history(20)?;
+        let games = library::list_games(&dir);
+        Ok(list
+            .into_iter()
+            .map(|m| HistoryEntry {
+                recorded_game_id: library::find_recorded_game(&games, m.creation_ms, m.duration_secs),
+                m,
+            })
+            .collect())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -250,11 +293,35 @@ fn main() {
     let ffmpeg = settings.read().unwrap().to_session_config().capture.ffmpeg;
     let stop = Arc::new(AtomicBool::new(false));
 
+    let lcu = Arc::new(Lcu::new());
+    let lcu_proto = lcu.clone();
+
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        // Imagens do cliente do LoL (campeões, itens, feitiços): lcu://localhost/<caminho LCU>
+        // A senha do cliente fica no backend; só caminhos de assets são aceitos.
+        .register_asynchronous_uri_scheme_protocol("lcu", move |_ctx, req, responder| {
+            let lcu = lcu_proto.clone();
+            let path = req.uri().path().to_string();
+            std::thread::spawn(move || {
+                let resp = if path.starts_with("/lol-game-data/assets/") {
+                    match lcu.get_bytes(&path) {
+                        Ok((bytes, ct)) => tauri::http::Response::builder()
+                            .header("Content-Type", ct)
+                            .header("Cache-Control", "max-age=86400")
+                            .body(bytes),
+                        Err(_) => tauri::http::Response::builder().status(502).body(Vec::new()),
+                    }
+                } else {
+                    tauri::http::Response::builder().status(403).body(Vec::new())
+                };
+                responder.respond(resp.unwrap());
+            });
+        })
         .manage(AppState {
             status: Mutex::new(Status { connection: "waiting".into(), ..Default::default() }),
             settings: settings.clone(),
+            lcu: lcu.clone(),
             ffmpeg,
             _stop: stop.clone(),
         })
@@ -276,6 +343,8 @@ fn main() {
             get_status,
             get_output_dir,
             list_highlights,
+            list_games,
+            match_history,
             library_stats,
             thumbnail,
             delete_highlight,

@@ -281,6 +281,7 @@ mod tests {
                 killer: killer.map(Into::into),
                 victim: Some("Victim".into()),
                 kill_streak: streak,
+                result: None,
             });
         }
         fn kill(&mut self, t: f64, who: &str) {

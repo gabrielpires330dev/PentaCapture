@@ -2,7 +2,7 @@
 //!
 //!   penta-cli                       gravação automática
 //!   penta-cli --types double,penta  só esses tipos (kill,double,triple,quadra,penta)
-//!   penta-cli --pre 60 --post 30    tempos antes/depois
+//!   penta-cli --pre 15 --post 15    tempos antes/depois
 //!   penta-cli --no-mic --no-game-audio --game-vol 1.0 --mic-vol 1.0
 //!   penta-cli capture [...]         teste de captura manual (Etapa 2/3)
 
@@ -41,6 +41,23 @@ fn parse_types(s: &str) -> Vec<KillType> {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("history") {
+        match penta_core::lcu::Lcu::new().match_history(5) {
+            Ok(list) => {
+                for m in list {
+                    println!(
+                        "{} | {} | {} | campeão {} nv{} | {}/{}/{} | {} cs | {} ouro | {}s | itens {}",
+                        if m.win { "VITÓRIA" } else { "DERROTA" },
+                        m.queue_name, m.map_name, m.champion_id, m.champ_level,
+                        m.kills, m.deaths, m.assists, m.cs, m.gold, m.duration_secs,
+                        m.items.iter().filter(|i| !i.is_empty()).count()
+                    );
+                }
+            }
+            Err(e) => eprintln!("✖ {e}"),
+        }
+        return;
+    }
     if args.first().map(String::as_str) == Some("capture") {
         capture_test::run(&args[1..]);
         return;
@@ -50,12 +67,13 @@ fn main() {
     if let Some(t) = arg::<String>(&args, "--types") {
         cfg.engine.enabled = parse_types(&t).into_iter().collect();
     }
-    cfg.pre_roll = arg(&args, "--pre").unwrap_or(60.0);
-    cfg.post_roll = arg(&args, "--post").unwrap_or(30.0);
+    cfg.pre_roll = arg(&args, "--pre").unwrap_or(15.0);
+    cfg.post_roll = arg(&args, "--post").unwrap_or(15.0);
     cfg.capture.audio.game = !args.iter().any(|a| a == "--no-game-audio");
     cfg.capture.audio.mic = !args.iter().any(|a| a == "--no-mic");
     cfg.capture.audio.game_volume = arg(&args, "--game-vol").unwrap_or(1.0);
     cfg.capture.audio.mic_volume = arg(&args, "--mic-vol").unwrap_or(1.0);
+    cfg.record_full_game = args.iter().any(|a| a == "--full-game");
     if let Some(m) = arg::<u32>(&args, "--monitor") {
         cfg.capture.source = penta_core::capture::Source::Monitor(m);
     }
@@ -135,6 +153,12 @@ fn report(ev: SessionEvent) {
             path.display()
         ),
         SessionEvent::SaveFailed(e) => println!("  ✖ {e}"),
+        SessionEvent::FullGameSaving => println!("  … salvando a partida completa"),
+        SessionEvent::FullGameSaved { path, seconds } => println!(
+            "  ✔ Partida completa salva ({:.0} min): {}",
+            seconds / 60.0,
+            path.display()
+        ),
         SessionEvent::ConnectionLost => println!("⚠ Conexão com o jogo perdida."),
         SessionEvent::GameEnded => println!("■ Partida encerrada."),
     }

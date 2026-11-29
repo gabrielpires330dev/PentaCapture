@@ -10,11 +10,55 @@ use serde::{Deserialize, Serialize};
 use std::os::windows::process::CommandExt;
 
 const THUMB_DIR: &str = ".thumbs";
+/// Tipo gravado no `.json` da partida completa.
+pub const FULL_GAME_KIND: &str = "Partida completa";
+const GAMES_DIR: &str = ".games";
+/// Sem `game_id` (clipes antigos): clipes do mesmo campeão separados por
+/// menos que isso são considerados da mesma partida.
+const LEGACY_GAP_MS: u64 = 45 * 60 * 1000;
+
+/// Resumo de uma partida, gravado em `.games/<id>.json` ao fim do jogo.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct GameRecord {
+    pub id: String,
+    pub champion: String,
+    pub game_mode: String,
+    pub started_at: String,
+    pub ended_at: String,
+    /// "Win" / "Lose" (None se a partida não terminou normalmente).
+    pub result: Option<String>,
+}
+
+/// Partida com seus highlights, para a biblioteca.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GameGroup {
+    pub id: String,
+    pub champion: String,
+    pub game_mode: String,
+    /// RFC 3339 ou vazio.
+    pub started_at: String,
+    pub result: Option<String>,
+    /// Melhor tipo de highlight da partida (1..5).
+    pub best_rank: u8,
+    pub total_bytes: u64,
+    /// Data do clipe mais recente (epoch ms) — ordenação.
+    pub latest_ms: u64,
+    /// Highlights em ordem cronológica.
+    pub highlights: Vec<HighlightItem>,
+    /// Gravação da partida inteira, se houver.
+    pub full_game: Option<HighlightItem>,
+}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HighlightItem {
     pub path: String,
+    /// Partida de origem (vazio em clipes antigos).
+    pub game_id: String,
+    #[serde(skip)]
+    pub game_started_at: String,
     pub file_name: String,
     /// "Kill", "Double Kill", ... ou "Desconhecido".
     pub kind: String,
@@ -33,6 +77,10 @@ pub struct HighlightItem {
 
 #[derive(Debug, Default, Deserialize)]
 struct Meta {
+    #[serde(default)]
+    game_id: String,
+    #[serde(default)]
+    game_started_at: String,
     #[serde(default)]
     kind: String,
     #[serde(default)]
@@ -112,6 +160,8 @@ pub fn list(dir: &Path) -> Vec<HighlightItem> {
                 .map_or(0, |d| d.as_millis() as u64);
             Some(HighlightItem {
                 path: p.to_string_lossy().to_string(),
+                game_id: meta.game_id.clone(),
+                game_started_at: meta.game_started_at.clone(),
                 file_name: p.file_name()?.to_string_lossy().to_string(),
                 kind_rank: kind_rank(&kind),
                 kind,
@@ -127,6 +177,91 @@ pub fn list(dir: &Path) -> Vec<HighlightItem> {
         .collect();
     items.sort_by(|a, b| b.modified_ms.cmp(&a.modified_ms));
     items
+}
+
+pub fn write_game_record(dir: &Path, rec: &GameRecord) -> Result<(), String> {
+    let games = dir.join(GAMES_DIR);
+    std::fs::create_dir_all(&games).map_err(|e| e.to_string())?;
+    hide(&games);
+    let json = serde_json::to_string_pretty(rec).map_err(|e| e.to_string())?;
+    std::fs::write(games.join(format!("{}.json", rec.id)), json).map_err(|e| e.to_string())
+}
+
+fn read_game_record(dir: &Path, id: &str) -> Option<GameRecord> {
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
+        return None;
+    }
+    let s = std::fs::read_to_string(dir.join(GAMES_DIR).join(format!("{id}.json"))).ok()?;
+    serde_json::from_str(&s).ok()
+}
+
+/// Agrupa os highlights por partida (mais recente primeiro).
+pub fn list_games(dir: &Path) -> Vec<GameGroup> {
+    let mut items = list(dir);
+    items.sort_by_key(|i| i.modified_ms); // cronológico
+
+    let mut groups: Vec<GameGroup> = Vec::new();
+    for it in items {
+        let key = if it.game_id.is_empty() { None } else { Some(it.game_id.clone()) };
+        let pos = match &key {
+            Some(id) => groups.iter().position(|g| &g.id == id),
+            // Clipe antigo: junta ao último grupo legado do mesmo campeão
+            // se estiver próximo no tempo.
+            None => groups.iter().rposition(|g| {
+                g.id.starts_with("legacy-")
+                    && g.champion == it.champion
+                    && it.modified_ms.saturating_sub(g.latest_ms) < LEGACY_GAP_MS
+            }),
+        };
+        let g = match pos {
+            Some(i) => &mut groups[i],
+            None => {
+                let record = key.as_deref().and_then(|id| read_game_record(dir, id));
+                groups.push(GameGroup {
+                    id: key.clone().unwrap_or_else(|| format!("legacy-{}", it.modified_ms)),
+                    champion: record.as_ref().map_or(it.champion.clone(), |r| r.champion.clone()),
+                    game_mode: record.as_ref().map_or(it.game_mode.clone(), |r| r.game_mode.clone()),
+                    started_at: record
+                        .as_ref()
+                        .map(|r| r.started_at.clone())
+                        .unwrap_or_else(|| it.game_started_at.clone()),
+                    result: record.and_then(|r| r.result),
+                    best_rank: 0,
+                    total_bytes: 0,
+                    latest_ms: 0,
+                    highlights: Vec::new(),
+                    full_game: None,
+                });
+                groups.last_mut().unwrap()
+            }
+        };
+        g.total_bytes += it.size_bytes;
+        g.latest_ms = g.latest_ms.max(it.modified_ms);
+        if it.kind == FULL_GAME_KIND {
+            g.full_game = Some(it);
+        } else {
+            g.best_rank = g.best_rank.max(it.kind_rank);
+            g.highlights.push(it);
+        }
+    }
+    groups.sort_by(|a, b| b.latest_ms.cmp(&a.latest_ms));
+    groups
+}
+
+/// Partida gravada que corresponde a uma partida do histórico do cliente
+/// (pelo horário: nosso início fica entre a criação e o fim do jogo).
+pub fn find_recorded_game(games: &[GameGroup], creation_ms: i64, duration_secs: i64) -> Option<String> {
+    let lo = creation_ms - 3 * 60_000;
+    let hi = creation_ms + duration_secs * 1000 + 3 * 60_000;
+    games
+        .iter()
+        .filter(|g| !g.id.starts_with("legacy-"))
+        .find(|g| {
+            chrono::DateTime::parse_from_rfc3339(&g.started_at)
+                .map(|t| (lo..=hi).contains(&t.timestamp_millis()))
+                .unwrap_or(false)
+        })
+        .map(|g| g.id.clone())
 }
 
 pub fn stats(dir: &Path) -> LibraryStats {
@@ -239,6 +374,41 @@ mod tests {
         );
         assert_eq!(parse_name("2026-11-28_21-51-46_Jinx_Kill"), ("Kill".into(), "Jinx".into()));
         assert_eq!(parse_name("teste_123_1").0, "Desconhecido");
+    }
+
+    #[test]
+    fn groups_highlights_by_game() {
+        let dir = std::env::temp_dir().join(format!("penta_games_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let clip = |name: &str, game: &str, kind: &str| {
+            std::fs::write(dir.join(format!("{name}.mp4")), b"x").unwrap();
+            std::fs::write(
+                dir.join(format!("{name}.json")),
+                format!(r#"{{"game_id":"{game}","kind":"{kind}","champion":"Jinx","game_mode":"ARAM"}}"#),
+            )
+            .unwrap();
+        };
+        clip("a1", "g1", "Kill");
+        clip("a2", "g1", "Penta Kill");
+        clip("b1", "g2", "Double Kill");
+        clip("a3", "g1", FULL_GAME_KIND);
+        write_game_record(
+            &dir,
+            &GameRecord { id: "g1".into(), champion: "Jinx".into(), result: Some("Win".into()), ..Default::default() },
+        )
+        .unwrap();
+        let games = list_games(&dir);
+        assert_eq!(games.len(), 2);
+        let g1 = games.iter().find(|g| g.id == "g1").unwrap();
+        assert_eq!(g1.highlights.len(), 2);
+        assert!(g1.full_game.is_some());
+        assert_eq!(g1.best_rank, 5);
+        assert_eq!(g1.result.as_deref(), Some("Win"));
+        // clipes antigos sem game_id viram grupos "legacy"
+        std::fs::write(dir.join("2026-01-01_10-00-00_Ahri_Kill.mp4"), b"x").unwrap();
+        assert!(list_games(&dir).iter().any(|g| g.id.starts_with("legacy-") && g.champion == "Ahri"));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

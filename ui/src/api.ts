@@ -16,6 +16,7 @@ export interface Status {
 
 export interface Highlight {
   path: string;
+  gameId: string;
   fileName: string;
   kind: string;
   kindRank: number;
@@ -27,6 +28,44 @@ export interface Highlight {
   sizeBytes: number;
   modifiedMs: number;
 }
+
+export interface Game {
+  id: string;
+  champion: string;
+  gameMode: string;
+  startedAt: string;
+  result: "Win" | "Lose" | null;
+  bestRank: number;
+  totalBytes: number;
+  latestMs: number;
+  highlights: Highlight[];
+  fullGame: Highlight | null;
+}
+
+export interface MatchEntry {
+  gameId: number;
+  creationMs: number;
+  durationSecs: number;
+  queueName: string;
+  mapName: string;
+  gameMode: string;
+  championId: number;
+  champLevel: number;
+  win: boolean;
+  remake: boolean;
+  kills: number;
+  deaths: number;
+  assists: number;
+  cs: number;
+  gold: number;
+  items: string[];
+  spells: string[];
+  championIcon: string;
+  recordedGameId: string | null;
+}
+
+/** Imagem servida pelo cliente do LoL (via protocolo `lcu` do app). */
+export const lcuImg = (path: string) => `http://lcu.localhost${path}`;
 
 export interface LibraryStats {
   count: number;
@@ -52,6 +91,7 @@ export interface Settings {
   micVolume: number;
   outputDir: string;
   storageLimitGb: number | null;
+  recordFullGame: boolean;
 }
 
 export interface Estimate {
@@ -68,6 +108,8 @@ export const api = {
   status: () => invoke<Status>("get_status"),
   outputDir: () => invoke<string>("get_output_dir"),
   highlights: () => invoke<Highlight[]>("list_highlights"),
+  games: () => invoke<Game[]>("list_games"),
+  matchHistory: () => invoke<MatchEntry[]>("match_history"),
   stats: () => invoke<LibraryStats>("library_stats"),
   thumbnail: (path: string) => invoke<string>("thumbnail", { path }),
   remove: (path: string) => invoke<void>("delete_highlight", { path }),
@@ -95,6 +137,32 @@ export function formatDuration(s: number): string {
 export function formatDate(h: Highlight): string {
   const d = h.recordedAt ? new Date(h.recordedAt) : new Date(h.modifiedMs);
   return d.toLocaleString("pt-BR", {
+    day: "2-digit",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+}
+
+const MODES: Record<string, string> = {
+  CLASSIC: "Summoner's Rift",
+  ARAM: "ARAM",
+  KIWI: "ARAM: Desordem",
+  PRACTICETOOL: "Modo treino",
+  CHERRY: "Arena",
+  URF: "URF",
+  ARURF: "ARURF",
+  ONEFORALL: "Um por Todos",
+  NEXUSBLITZ: "Nexus Blitz",
+  STRAWBERRY: "Swarm",
+};
+
+export const modeLabel = (m: string) => MODES[m] ?? (m || "Partida");
+
+export function formatGameDate(g: Game): string {
+  const d = g.startedAt ? new Date(g.startedAt) : new Date(g.latestMs);
+  return d.toLocaleString("pt-BR", {
+    weekday: "short",
     day: "2-digit",
     month: "short",
     hour: "2-digit",
