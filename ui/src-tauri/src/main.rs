@@ -1,6 +1,8 @@
 // Sem janela de console no executável final.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod tray;
+
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
@@ -16,7 +18,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 /// Estado exibido na Visão geral.
 #[derive(Debug, Clone, Serialize, Default)]
 #[serde(rename_all = "camelCase")]
-struct Status {
+pub struct Status {
     /// "waiting" | "in_game"
     connection: String,
     recording: bool,
@@ -39,16 +41,19 @@ struct Activity {
     message: String,
 }
 
-struct AppState {
-    status: Mutex<Status>,
-    settings: Arc<RwLock<Settings>>,
+pub struct AppState {
+    pub status: Mutex<Status>,
+    pub settings: Arc<RwLock<Settings>>,
     lcu: Arc<Lcu>,
     ffmpeg: PathBuf,
-    _stop: Arc<AtomicBool>,
+    /// Pede para a sessão encerrar (ao sair pelo menu da bandeja).
+    pub stop: Arc<AtomicBool>,
+    /// A sessão terminou de salvar tudo.
+    pub session_done: Arc<AtomicBool>,
 }
 
 impl AppState {
-    fn output_dir(&self) -> PathBuf {
+    pub fn output_dir(&self) -> PathBuf {
         self.settings.read().unwrap().output_dir.clone()
     }
 }
@@ -99,6 +104,7 @@ fn on_session_event(app: &AppHandle, ev: SessionEvent) {
         }
         let _ = app.emit("status", s.clone());
     }
+    tray::update(app);
 
     match ev {
         SessionEvent::WaitingForGame => activity(app, "info", "Aguardando partida"),
@@ -285,6 +291,7 @@ fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> 
     s.save()?;
     allow_library(&app, &s.output_dir);
     *state.settings.write().unwrap() = s.clone();
+    tray::update(&app);
     Ok(s)
 }
 
@@ -295,9 +302,24 @@ fn main() {
 
     let lcu = Arc::new(Lcu::new());
     let lcu_proto = lcu.clone();
+    let session_done = Arc::new(AtomicBool::new(false));
+    let minimized = std::env::args().any(|a| a == "--minimized");
 
     tauri::Builder::default()
+        // Abrir o app de novo só traz a janela existente (evita dois gravadores).
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| tray::show_main(app)))
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec!["--minimized"]),
+        ))
         .plugin(tauri_plugin_dialog::init())
+        // Fechar a janela só esconde; o app continua na bandeja.
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
         // Imagens do cliente do LoL (campeões, itens, feitiços): lcu://localhost/<caminho LCU>
         // A senha do cliente fica no backend; só caminhos de assets são aceitos.
         .register_asynchronous_uri_scheme_protocol("lcu", move |_ctx, req, responder| {
@@ -323,19 +345,26 @@ fn main() {
             settings: settings.clone(),
             lcu: lcu.clone(),
             ffmpeg,
-            _stop: stop.clone(),
+            stop: stop.clone(),
+            session_done: session_done.clone(),
         })
         .setup(move |app| {
             let handle = app.handle().clone();
             allow_library(&handle, &settings.read().unwrap().output_dir);
+            tray::build(&handle)?;
+            if !minimized {
+                tray::show_main(&handle);
+            }
             let stop = stop.clone();
             let settings = settings.clone();
+            let done = session_done.clone();
             std::thread::Builder::new().name("session".into()).spawn(move || {
                 session::run(
                     || settings.read().unwrap().to_session_config(),
                     &stop,
                     |ev| on_session_event(&handle, ev),
-                )
+                );
+                done.store(true, std::sync::atomic::Ordering::Relaxed);
             })?;
             Ok(())
         })

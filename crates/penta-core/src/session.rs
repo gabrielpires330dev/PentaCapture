@@ -427,7 +427,8 @@ pub fn run(
             },
         };
 
-        let result = play_game(&cfg, &client, &mut rec, &info, stop, &mut emit);
+        let enabled = || config().recording_enabled;
+        let result = play_game(&cfg, &client, &mut rec, &info, stop, &enabled, &mut emit);
         let _ = crate::library::write_game_record(
             &cfg.output_dir,
             &crate::library::GameRecord {
@@ -458,6 +459,7 @@ fn play_game(
     rec: &mut Option<Recorder>,
     info: &GameInfo,
     stop: &AtomicBool,
+    enabled: &dyn Fn() -> bool,
     emit: &mut impl FnMut(SessionEvent),
 ) -> Option<String> {
     let names = [info.player.as_str()];
@@ -485,6 +487,19 @@ fn play_game(
             }
             flush_all(&mut planner, rec, emit);
             return result;
+        }
+
+        // Gravação pausada no meio da partida (bandeja / painel): salva o que
+        // já estava pendente e encerra a captura agora.
+        if rec.is_some() && !enabled() {
+            for o in engine.flush() {
+                if let EngineOutput::Finalized(h) = &o {
+                    planner.schedule(h);
+                }
+            }
+            flush_all(&mut planner, rec, emit);
+            *rec = None;
+            emit(SessionEvent::RecordingDisabled);
         }
 
         // Captura caiu (ex.: janela do jogo fechou) → salva o que der.

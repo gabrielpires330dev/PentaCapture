@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api, modeLabel, type Activity, type Settings, type Status } from "../api";
+import { api, modeLabel, on, type Activity, type Settings, type Status } from "../api";
 import { Led, LedButton, Panel, PowerButton, Rocker, TickSlider } from "../components/controls";
 
 interface Props {
@@ -22,6 +22,11 @@ export default function Overview({ status, activity }: Props) {
 
   useEffect(() => {
     api.settings().then(setS);
+    // Pausar/retomar pela bandeja
+    const un = on<Settings>("settings-changed", setS);
+    return () => {
+      un.then((f) => f());
+    };
   }, []);
 
   /** Altera e salva na hora (é um painel de controle, não um formulário). */

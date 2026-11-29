@@ -8,7 +8,9 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 penta-core = { path = "../../crates/penta-core" }
-tauri = { version = "2", features = ["protocol-asset", "tray-icon"] }
+tauri = { version = "2", features = ["protocol-asset", "tray-icon", "image-png"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tauri-plugin-dialog = "2"
+tauri-plugin-single-instance = "2"
+tauri-plugin-autostart = "2"

@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
+import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
 import { api, formatBytes, type Estimate, type LibraryStats, type Settings } from "../api";
 import { KeyGroup, Panel, Rocker, TickSlider } from "../components/controls";
 
@@ -35,6 +36,20 @@ export default function SettingsPage() {
   const [est, setEst] = useState<Estimate | null>(null);
   const [stats, setStats] = useState<LibraryStats | null>(null);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [autostart, setAutostart] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    isEnabled().then(setAutostart, () => setAutostart(false));
+  }, []);
+
+  async function toggleAutostart(v: boolean) {
+    try {
+      await (v ? enable() : disable());
+      setAutostart(await isEnabled());
+    } catch (e) {
+      setMsg({ ok: false, text: `Não foi possível alterar a inicialização: ${e}` });
+    }
+  }
 
   useEffect(() => {
     api.settings().then((v) => {
@@ -125,6 +140,18 @@ export default function SettingsPage() {
         <Row title="Volume do microfone">
           <TickSlider label="Volume do microfone" value={s.micVolume} min={0} max={200} step={10} unit="%"
             onChange={(v) => set("micVolume", v)} />
+        </Row>
+      </Panel>
+
+      <Panel title="Sistema">
+        <Row title="Iniciar com o Windows"
+          hint="Abre minimizado na bandeja ao ligar o PC, pronto para gravar. Vale na hora.">
+          <Rocker label="Iniciar com o Windows" on={!!autostart} disabled={autostart === null}
+            onChange={toggleAutostart} />
+        </Row>
+        <Row title="Fechar a janela"
+          hint="O app continua rodando na bandeja, ao lado do relógio. Para encerrar de vez, use Sair no menu do ícone.">
+          <span className="muted-inline">Minimiza para a bandeja</span>
         </Row>
       </Panel>
 
