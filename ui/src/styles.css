@@ -369,3 +369,23 @@ nav { display: flex; flex-direction: column; gap: 6px; }
 .panel.empty { margin-bottom: 18px; }
 .match.clickable { cursor: pointer; }
 .match.clickable:hover { box-shadow: 0 0 0 1px #3f0d6b, inset 0 1px 0 var(--bevel), 0 0 18px rgba(178, 92, 255, 0.15), 0 6px 16px rgba(0, 0, 0, 0.35); }
+
+/* Apps extras de áudio */
+.btn.small { padding: 6px 12px; font-size: 12.5px; }
+.app-picker { margin: 2px 0 14px; padding: 16px 18px; border-radius: 12px; background: var(--well); box-shadow: inset 0 2px 8px rgba(0, 0, 0, 0.85), 0 1px 0 var(--bevel); display: grid; gap: 16px; }
+.app-picker-head { display: flex; align-items: center; justify-content: space-between; }
+.app-chips { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-wrap: wrap; gap: 8px; }
+.app-chip { display: inline-flex; align-items: center; gap: 8px; padding: 6px 8px 6px 12px; border-radius: 9px; font-size: 13.5px; font-weight: 600; background: linear-gradient(180deg, #2b2e33, #212327); box-shadow: 0 0 0 1px var(--edge), inset 0 1px 0 var(--bevel); }
+.app-chip small { color: var(--muted); font-weight: 400; font-size: 11.5px; }
+.app-chip.on { box-shadow: 0 0 0 1px rgba(178, 92, 255, 0.45), inset 0 1px 0 var(--bevel); }
+.app-chip-led { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); box-shadow: 0 0 8px var(--accent); }
+.app-chip button { width: 22px; height: 22px; border-radius: 6px; color: var(--muted); font-size: 16px; line-height: 1; }
+.app-chip button:hover { color: #fff; background: rgba(255, 61, 74, 0.25); }
+.app-chip.add { padding-right: 12px; color: var(--text); }
+.app-chip.add:hover { box-shadow: 0 0 0 1px rgba(178, 92, 255, 0.6), 0 0 12px rgba(178, 92, 255, 0.25); }
+.app-chip .plus { color: var(--accent); font-size: 16px; }
+.app-manual { display: flex; align-items: center; gap: 14px; }
+.app-manual .set-hint { margin: 0; }
+.app-manual .text { flex: 1; border: 0; border-radius: 10px; padding: 9px 14px; outline: none; background: #121417; color: var(--text); box-shadow: inset 0 0 0 1px var(--edge); }
+.app-manual .text:focus-visible { box-shadow: inset 0 0 0 1px var(--accent); }
+.app-sound { color: var(--accent); font-size: 12px; text-shadow: 0 0 6px var(--accent); }

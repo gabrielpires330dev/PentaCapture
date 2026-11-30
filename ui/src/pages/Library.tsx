@@ -6,14 +6,18 @@ import Player from "../components/Player";
 import { Icon } from "../App";
 
 const FILTERS = [
-  { rank: 0, label: "Todas" },
-  { rank: 5, label: "Com Penta" },
-  { rank: 4, label: "Quadra+" },
-  { rank: 3, label: "Triple+" },
-  { rank: 2, label: "Double+" },
+  { rank: 0, label: "Todos" },
+  { rank: 5, label: "Penta" },
+  { rank: 4, label: "Quadra" },
+  { rank: 3, label: "Triple" },
+  { rank: 2, label: "Double" },
+  { rank: 1, label: "Kill" },
 ];
 
 type Sort = "recent" | "best";
+
+/** A partida tem algum highlight exatamente deste tipo (0 = todos). */
+const matches = (g: Game, rank: number) => !rank || g.highlights.some((h) => h.kindRank === rank);
 
 export default function Library({ libraryVersion, openGameId, onOpened }: {
   libraryVersion: number; openGameId?: string | null; onOpened?: () => void;
@@ -42,7 +46,7 @@ export default function Library({ libraryVersion, openGameId, onOpened }: {
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();
     const list = (games ?? []).filter(
-      (g) => g.bestRank >= filter && (!q || g.champion.toLowerCase().includes(q)),
+      (g) => matches(g, filter) && (!q || g.champion.toLowerCase().includes(q)),
     );
     if (sort === "best") list.sort((a, b) => b.bestRank - a.bestRank || b.latestMs - a.latestMs);
     return list;
@@ -136,7 +140,7 @@ export default function Library({ libraryVersion, openGameId, onOpened }: {
                   onClick={() => setFilter(f.rank)}>
                   {f.label}
                   <span className="chip-count">
-                    {games?.filter((g) => g.bestRank >= f.rank).length ?? 0}
+                    {games?.filter((g) => matches(g, f.rank)).length ?? 0}
                   </span>
                 </button>
               ))}

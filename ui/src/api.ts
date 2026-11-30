@@ -90,6 +90,8 @@ export interface Settings {
   gameVolume: number;
   mic: boolean;
   micVolume: number;
+  otherAppsAudio: boolean;
+  otherApps: string[];
   outputDir: string;
   storageLimitGb: number | null;
   recordFullGame: boolean;
@@ -106,6 +108,7 @@ export const api = {
   defaultSettings: () => invoke<Settings>("default_settings"),
   saveSettings: (settings: Settings) => invoke<Settings>("save_settings", { settings }),
   estimate: (settings: Settings) => invoke<Estimate>("estimate", { settings }),
+  audioApps: () => invoke<{ exe: string; audio: boolean }[]>("audio_apps"),
   status: () => invoke<Status>("get_status"),
   outputDir: () => invoke<string>("get_output_dir"),
   highlights: () => invoke<Highlight[]>("list_highlights"),

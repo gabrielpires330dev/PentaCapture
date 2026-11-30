@@ -41,6 +41,27 @@ fn parse_types(s: &str) -> Vec<KillType> {
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("measure") {
+        // penta-cli measure <exe> [segundos]
+        let exe = args.get(1).cloned().unwrap_or_default();
+        let secs: f64 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(5.0);
+        let Some(pid) = penta_core::capture::audio::find_process_roots(&exe).first().copied() else {
+            eprintln!("{exe} não encontrado");
+            return;
+        };
+        match penta_core::capture::audio::measure(pid, secs) {
+            Ok((p, r)) => println!("{exe} (pid {pid}): pico {p:.1} dBFS, RMS {r:.1} dBFS"),
+            Err(e) => eprintln!("erro: {e}"),
+        }
+        return;
+    }
+    if args.first().map(String::as_str) == Some("apps") {
+        // Lista os apps com sessão de áudio aberta agora.
+        for a in penta_core::capture::audio::audio_apps() {
+            println!("{}{}", a.exe, if a.audio { "  (com áudio)" } else { "" });
+        }
+        return;
+    }
     if args.first().map(String::as_str) == Some("organize") {
         let dir = std::path::PathBuf::from(args.get(1).expect("uso: penta-cli organize <pasta>"));
         println!("{} vídeo(s) movidos para pastas por partida", penta_core::library::migrate_legacy(&dir));

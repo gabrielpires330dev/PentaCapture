@@ -73,7 +73,20 @@ pub struct AudioConfig {
     /// Grava o microfone padrão do Windows.
     pub mic: bool,
     pub mic_volume: f32,
+    /// Executáveis extras cujo som também é gravado (ex.: `Discord.exe`).
+    /// Vazio = só o jogo (comportamento padrão).
+    pub extra_apps: Vec<String>,
 }
+
+/// Ganho fixo aplicado na captura ao som dos apps (jogo e apps extras).
+///
+/// O loopback por processo do Windows entrega o som bem abaixo do que se
+/// ouve: medido ≈ -35 dBFS de pico no Edge tocando alto e ≈ -39 dBFS no LoL.
+/// ×25 = +28 dB (20·log10(25) ≈ 27,96), o que leva esses picos para perto de
+/// -7 a -11 dBFS. Cada amostra é limitada a [-1, 1] depois do ganho
+/// (`audio::apply_gain`), então um som mais alto não estoura o arquivo.
+/// O volume escolhido pelo usuário continua sendo aplicado depois, no FFmpeg.
+pub const APP_CAPTURE_GAIN: f32 = 25.0;
 
 impl Default for AudioConfig {
     fn default() -> Self {
@@ -83,6 +96,7 @@ impl Default for AudioConfig {
             game_volume: 1.0,
             mic: true,
             mic_volume: 1.0,
+            extra_apps: Vec::new(),
         }
     }
 }
@@ -151,17 +165,40 @@ pub fn detect_encoder(ffmpeg: &Path) -> Option<Encoder> {
 pub struct AudioInputs {
     pub game: Option<String>,
     pub mic: Option<String>,
+    /// Um pipe por app extra (Discord, TeamSpeak...).
+    pub apps: Vec<String>,
 }
 
 impl AudioInputs {
-    /// Nomes das trilhas na ordem em que são gravadas.
-    pub fn titles(&self) -> Vec<&'static str> {
-        match (&self.game, &self.mic) {
-            (Some(_), Some(_)) => vec!["Jogo + Microfone", "Jogo", "Microfone"],
-            (Some(_), None) => vec!["Jogo"],
-            (None, Some(_)) => vec!["Microfone"],
-            (None, None) => vec![],
+    /// Fontes presentes, na ordem das trilhas individuais.
+    fn groups(&self) -> Vec<&'static str> {
+        let mut g = vec![];
+        if self.game.is_some() {
+            g.push("Jogo");
         }
+        if !self.apps.is_empty() {
+            g.push("Outros apps");
+        }
+        if self.mic.is_some() {
+            g.push("Microfone");
+        }
+        g
+    }
+
+    /// Nomes das trilhas na ordem em que são gravadas: com mais de uma fonte,
+    /// a primeira é a mistura de todas, seguida de uma trilha por fonte.
+    pub fn titles(&self) -> Vec<&'static str> {
+        let g = self.groups();
+        if g.len() < 2 {
+            return g;
+        }
+        let mix = match (self.game.is_some(), !self.apps.is_empty(), self.mic.is_some()) {
+            (true, false, true) => "Jogo + Microfone",
+            (true, true, false) => "Jogo + Outros apps",
+            (false, true, true) => "Outros apps + Microfone",
+            _ => "Tudo",
+        };
+        std::iter::once(mix).chain(g).collect()
     }
 }
 
@@ -199,34 +236,52 @@ fn build_args(cfg: &CaptureConfig, enc: Encoder, audio: &AudioInputs) -> Vec<Str
         idx - 1
     };
     let game_i = audio.game.as_deref().map(|p| add_input(&mut a, p));
+    let app_i: Vec<usize> = audio.apps.iter().map(|p| add_input(&mut a, p)).collect();
     let mic_i = audio.mic.as_deref().map(|p| add_input(&mut a, p));
 
-    // Trilhas: 1) mix (o que os players tocam), 2) jogo, 3) microfone.
+    // Cada fonte vira um rótulo: [ga] jogo, [oa] outros apps (já misturados
+    // entre si), [ma] microfone. Com 2+ fontes, a 1ª trilha é a mistura geral.
     let mut graph = src;
-    let mut tracks: Vec<(&str, &str)> = vec![];
     let gv = cfg.audio.game_volume;
     let mv = cfg.audio.mic_volume;
-    match (game_i, mic_i) {
-        (Some(g), Some(m)) => {
-            graph.push_str(&format!(
-                ";[{g}:a]volume={gv:.2},asplit=2[g1][ga];[{m}:a]volume={mv:.2},asplit=2[m1][ma];                 [g1][m1]amix=inputs=2:normalize=0:duration=longest[mix]"
-            ));
-            tracks = vec![("[mix]", "Jogo + Microfone"), ("[ga]", "Jogo"), ("[ma]", "Microfone")];
-        }
-        (Some(g), None) => {
-            graph.push_str(&format!(";[{g}:a]volume={gv:.2}[ga]"));
-            tracks.push(("[ga]", "Jogo"));
-        }
-        (None, Some(m)) => {
-            graph.push_str(&format!(";[{m}:a]volume={mv:.2}[ma]"));
-            tracks.push(("[ma]", "Microfone"));
-        }
-        (None, None) => {}
+    let mut sources: Vec<(String, &str)> = vec![]; // (filtro até antes do rótulo, rótulo)
+    if let Some(g) = game_i {
+        sources.push((format!("[{g}:a]volume={gv:.2}"), "ga"));
     }
+    match app_i.len() {
+        0 => {}
+        1 => sources.push((format!("[{}:a]anull", app_i[0]), "oa")),
+        n => {
+            let ins: String = app_i.iter().map(|i| format!("[{i}:a]")).collect();
+            sources.push((format!("{ins}amix=inputs={n}:normalize=0:duration=longest"), "oa"));
+        }
+    }
+    if let Some(m) = mic_i {
+        sources.push((format!("[{m}:a]volume={mv:.2}"), "ma"));
+    }
+    let mut tracks: Vec<String> = vec![];
+    if sources.len() == 1 {
+        let (f, l) = &sources[0];
+        graph.push_str(&format!(";{f}[{l}]"));
+        tracks.push(format!("[{l}]"));
+    } else if sources.len() > 1 {
+        let mut mix_in = String::new();
+        for (f, l) in &sources {
+            graph.push_str(&format!(";{f},asplit=2[{l}x][{l}]"));
+            mix_in.push_str(&format!("[{l}x]"));
+        }
+        graph.push_str(&format!(
+            ";{mix_in}amix=inputs={}:normalize=0:duration=longest[mix]",
+            sources.len()
+        ));
+        tracks.push("[mix]".into());
+        tracks.extend(sources.iter().map(|(_, l)| format!("[{l}]")));
+    }
+    let titles = audio.titles();
 
     a.extend(["-filter_complex".into(), graph, "-map".into(), "[v]".into()]);
-    for (label, _) in &tracks {
-        a.extend(["-map".into(), label.to_string()]);
+    for label in &tracks {
+        a.extend(["-map".into(), label.clone()]);
     }
 
     let b = cfg.bitrate_mbps;
@@ -252,7 +307,7 @@ fn build_args(cfg: &CaptureConfig, enc: Encoder, audio: &AudioInputs) -> Vec<Str
     ]);
     if !tracks.is_empty() {
         a.extend(["-c:a", "aac", "-b:a", "160k"].map(String::from));
-        for (i, (_, title)) in tracks.iter().enumerate() {
+        for (i, title) in titles.iter().enumerate() {
             a.extend([format!("-metadata:s:a:{i}"), format!("title={title}")]);
         }
     }
@@ -303,7 +358,11 @@ impl Recorder {
         let mut inputs = AudioInputs::default();
         if cfg.audio.game {
             match audio::find_process(&cfg.audio.game_exe) {
-                Some(pid) => match audio::AudioFeed::start(audio::AudioSource::Process(pid), "game") {
+                Some(pid) => match audio::AudioFeed::start(
+                    audio::AudioSource::Process(pid),
+                    "game",
+                    APP_CAPTURE_GAIN,
+                ) {
                     Ok(f) => {
                         inputs.game = Some(f.pipe_name.clone());
                         feeds.push(f);
@@ -314,12 +373,35 @@ impl Recorder {
             }
         }
         if cfg.audio.mic {
-            match audio::AudioFeed::start(audio::AudioSource::DefaultMic, "mic") {
+            match audio::AudioFeed::start(audio::AudioSource::DefaultMic, "mic", 1.0) {
                 Ok(f) => {
                     inputs.mic = Some(f.pipe_name.clone());
                     feeds.push(f);
                 }
                 Err(e) => warnings.push(format!("microfone: {e}")),
+            }
+        }
+
+        // Apps extras: só os que estão abertos agora; os demais viram aviso.
+        let mut n = 0;
+        for exe in &cfg.audio.extra_apps {
+            if exe.eq_ignore_ascii_case(&cfg.audio.game_exe) {
+                continue;
+            }
+            let roots = audio::find_process_roots(exe);
+            if roots.is_empty() {
+                warnings.push(format!("{exe} não está aberto: som não gravado"));
+                continue;
+            }
+            for pid in roots {
+                match audio::AudioFeed::start(audio::AudioSource::Process(pid), &format!("app{n}"), APP_CAPTURE_GAIN) {
+                    Ok(f) => {
+                        inputs.apps.push(f.pipe_name.clone());
+                        feeds.push(f);
+                    }
+                    Err(e) => warnings.push(format!("áudio de {exe}: {e}")),
+                }
+                n += 1;
             }
         }
 
@@ -581,11 +663,35 @@ mod tests {
 
     #[test]
     fn args_map_three_tracks_with_game_and_mic() {
-        let inputs = AudioInputs { game: Some("pg".into()), mic: Some("pm".into()) };
+        let inputs = AudioInputs { game: Some("pg".into()), mic: Some("pm".into()), apps: vec![] };
         let a = build_args(&CaptureConfig::default(), Encoder::Nvenc, &inputs);
         let maps: Vec<_> = a.windows(2).filter(|w| w[0] == "-map").map(|w| w[1].clone()).collect();
         assert_eq!(maps, ["[v]", "[mix]", "[ga]", "[ma]"]);
         let f = &a[a.iter().position(|x| x == "-filter_complex").unwrap() + 1];
         assert!(f.contains("[0:a]volume=1.00") && f.contains("[1:a]volume=1.00"));
+    }
+
+    #[test]
+    fn args_with_extra_apps_add_track_and_mix() {
+        let inputs = AudioInputs {
+            game: Some("pg".into()),
+            mic: Some("pm".into()),
+            apps: vec!["p1".into(), "p2".into()],
+        };
+        let a = build_args(&CaptureConfig::default(), Encoder::Nvenc, &inputs);
+        let maps: Vec<_> = a.windows(2).filter(|w| w[0] == "-map").map(|w| w[1].clone()).collect();
+        assert_eq!(maps, ["[v]", "[mix]", "[ga]", "[oa]", "[ma]"]);
+        assert_eq!(inputs.titles(), ["Tudo", "Jogo", "Outros apps", "Microfone"]);
+        let f = &a[a.iter().position(|x| x == "-filter_complex").unwrap() + 1];
+        assert!(f.contains("[1:a][2:a]amix=inputs=2"));
+        assert!(f.contains("amix=inputs=3"));
+    }
+
+    #[test]
+    fn titles_without_extra_apps_unchanged() {
+        let i = AudioInputs { game: Some("g".into()), mic: Some("m".into()), apps: vec![] };
+        assert_eq!(i.titles(), ["Jogo + Microfone", "Jogo", "Microfone"]);
+        let i = AudioInputs { game: Some("g".into()), mic: None, apps: vec![] };
+        assert_eq!(i.titles(), ["Jogo"]);
     }
 }

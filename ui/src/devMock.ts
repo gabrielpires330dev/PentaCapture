@@ -6,7 +6,7 @@ const settings = {
   autoRecord: true,
   events: { kill: false, double: true, triple: true, quadra: true, penta: true },
   preRoll: 15, postRoll: 15, resolution: null, fps: 60, quality: "high",
-  gameAudio: true, gameVolume: 100, mic: true, micVolume: 100,
+  gameAudio: true, gameVolume: 100, mic: true, micVolume: 100, otherAppsAudio: false, otherApps: [],
   outputDir: "D:\\Gameplay\\PentaCapture", storageLimitGb: null, recordFullGame: false,
 };
 
@@ -32,6 +32,7 @@ mockIPC((cmd, args) => {
         player: "Folha Seca#paiN", champion: "Jinx", mode: "ARAM", warnings: [], error: null };
     case "get_settings": case "default_settings": return settings;
     case "save_settings": return (args as { settings: unknown }).settings;
+    case "audio_apps": return [{ exe: "Discord.exe", audio: true }, { exe: "chrome.exe", audio: true }, { exe: "Spotify.exe", audio: false }];
     case "estimate": return { bitrateMbps: 20, bufferRamMb: 47, mbPerMinute: 154 };
     case "library_stats": return { count: 5, totalBytes: 4.4e9 };
     case "list_games": return games;

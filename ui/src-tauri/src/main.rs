@@ -267,6 +267,14 @@ fn default_settings() -> Settings {
     Settings::default()
 }
 
+/// Apps com som tocando agora (para escolher quais gravar além do jogo).
+#[tauri::command]
+async fn audio_apps() -> Vec<penta_core::capture::audio::AppEntry> {
+    tauri::async_runtime::spawn_blocking(penta_core::capture::audio::audio_apps)
+        .await
+        .unwrap_or_default()
+}
+
 #[tauri::command]
 fn estimate(settings: Settings) -> Estimate {
     let s = settings.sanitized();
@@ -396,7 +404,8 @@ fn main() {
             get_settings,
             default_settings,
             save_settings,
-            estimate
+            estimate,
+            audio_apps
         ])
         .run(tauri::generate_context!())
         .expect("erro ao iniciar o PentaCapture");

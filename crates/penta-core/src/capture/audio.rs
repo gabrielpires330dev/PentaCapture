@@ -40,7 +40,18 @@ pub enum AudioSource {
 
 type Queue = Arc<Mutex<VecDeque<f32>>>;
 
-fn capture_loop(source: AudioSource, queue: Queue, stop: Arc<AtomicBool>) -> Result<(), String> {
+/// Aplica um ganho linear e limita ao intervalo válido do f32 PCM ([-1, 1]),
+/// evitando clipping digital (wrap) quando o sinal amplificado passa do máximo.
+pub fn apply_gain(sample: f32, gain: f32) -> f32 {
+    (sample * gain).clamp(-1.0, 1.0)
+}
+
+fn capture_loop(
+    source: AudioSource,
+    gain: f32,
+    queue: Queue,
+    stop: Arc<AtomicBool>,
+) -> Result<(), String> {
     let _ = initialize_mta();
     let fmt = WaveFormat::new(32, 32, SampleType::Float, SAMPLE_RATE as usize, CHANNELS as usize, None);
     let block = fmt.get_blockalign() as usize;
@@ -87,7 +98,12 @@ fn capture_loop(source: AudioSource, queue: Queue, stop: Arc<AtomicBool>) -> Res
         }
         let bytes: Vec<u8> = raw.drain(..usable).collect();
         let mut q = queue.lock().unwrap();
-        q.extend(bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])));
+        let samples = bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]));
+        if gain == 1.0 {
+            q.extend(samples);
+        } else {
+            q.extend(samples.map(|v| apply_gain(v, gain)));
+        }
         let excess = q.len().saturating_sub(max);
         q.drain(..excess - excess % CHANNELS as usize);
     }
@@ -129,7 +145,8 @@ pub struct AudioFeed {
 }
 
 impl AudioFeed {
-    pub fn start(source: AudioSource, tag: &str) -> Result<AudioFeed, String> {
+    /// `gain` é um multiplicador linear aplicado já na captura (1.0 = original).
+    pub fn start(source: AudioSource, tag: &str, gain: f32) -> Result<AudioFeed, String> {
         let pipe_name = format!(r"\\.\pipe\pentacapture_{}_{}", std::process::id(), tag);
         let pipe = create_pipe(&pipe_name)?;
         let stop = Arc::new(AtomicBool::new(false));
@@ -140,7 +157,7 @@ impl AudioFeed {
         let cap = std::thread::Builder::new()
             .name(format!("audio-{tag}"))
             .spawn(move || {
-                if let Err(e) = capture_loop(source, q, s) {
+                if let Err(e) = capture_loop(source, gain, q, s) {
                     *err.lock().unwrap() = Some(e);
                 }
             })
@@ -207,33 +224,196 @@ fn feed_pipe(pipe: isize, queue: Queue, stop: Arc<AtomicBool>) {
     }
 }
 
-/// Encontra o PID de um processo pelo nome do executável (sem diferenciar
-/// maiúsculas).
-pub fn find_process(exe: &str) -> Option<u32> {
+/// Diagnóstico: captura `secs` segundos de um processo e devolve (pico, RMS)
+/// em dBFS, sem ganho.
+pub fn measure(pid: u32, secs: f64) -> Result<(f64, f64), String> {
+    let queue: Queue = Arc::new(Mutex::new(VecDeque::new()));
+    let stop = Arc::new(AtomicBool::new(false));
+    let (q, s) = (queue.clone(), stop.clone());
+    let t = std::thread::spawn(move || capture_loop(AudioSource::Process(pid), 1.0, q, s));
+    let mut peak = 0f64;
+    let (mut sum, mut n) = (0f64, 0u64);
+    let end = Instant::now() + Duration::from_secs_f64(secs);
+    while Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(50));
+        for v in queue.lock().unwrap().drain(..) {
+            let v = v as f64;
+            peak = peak.max(v.abs());
+            sum += v * v;
+            n += 1;
+        }
+    }
+    stop.store(true, Ordering::Relaxed);
+    t.join().map_err(|_| "thread".to_string())??;
+    let db = |x: f64| 20.0 * x.max(1e-9).log10();
+    Ok((db(peak), db((sum / n.max(1) as f64).sqrt())))
+}
+
+/// Processo em execução: (pid, pid do pai, nome do executável).
+struct ProcInfo {
+    pid: u32,
+    parent: u32,
+    exe: String,
+}
+
+fn processes() -> Vec<ProcInfo> {
     use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
     use windows_sys::Win32::System::Diagnostics::ToolHelp::{
         CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
         TH32CS_SNAPPROCESS,
     };
+    let mut out = Vec::new();
     unsafe {
         let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
         if snap == INVALID_HANDLE_VALUE {
-            return None;
+            return out;
         }
         let mut e: PROCESSENTRY32W = std::mem::zeroed();
         e.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
-        let mut found = None;
         let mut ok = Process32FirstW(snap, &mut e) != 0;
         while ok {
             let len = e.szExeFile.iter().position(|&c| c == 0).unwrap_or(e.szExeFile.len());
-            let name = String::from_utf16_lossy(&e.szExeFile[..len]);
-            if name.eq_ignore_ascii_case(exe) {
-                found = Some(e.th32ProcessID);
-                break;
-            }
+            out.push(ProcInfo {
+                pid: e.th32ProcessID,
+                parent: e.th32ParentProcessID,
+                exe: String::from_utf16_lossy(&e.szExeFile[..len]),
+            });
             ok = Process32NextW(snap, &mut e) != 0;
         }
         CloseHandle(snap);
-        found
+    }
+    out
+}
+
+/// Encontra o PID de um processo pelo nome do executável (sem diferenciar
+/// maiúsculas).
+pub fn find_process(exe: &str) -> Option<u32> {
+    processes().into_iter().find(|p| p.exe.eq_ignore_ascii_case(exe)).map(|p| p.pid)
+}
+
+/// PIDs "raiz" de um app: processos com esse executável cujo pai não é o mesmo
+/// executável. Apps como o Discord rodam várias cópias (o som sai de um
+/// processo filho); capturar a raiz com a árvore inclusa pega todas sem
+/// duplicar o áudio.
+pub fn find_process_roots(exe: &str) -> Vec<u32> {
+    let procs = processes();
+    let same: Vec<&ProcInfo> = procs.iter().filter(|p| p.exe.eq_ignore_ascii_case(exe)).collect();
+    same.iter()
+        .filter(|p| !same.iter().any(|q| q.pid == p.parent))
+        .map(|p| p.pid)
+        .collect()
+}
+
+/// App que o usuário pode escolher para gravar o som.
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppEntry {
+    pub exe: String,
+    /// Tem sessão de áudio aberta no Windows (já tocou som).
+    pub audio: bool,
+}
+
+/// PIDs com sessão de áudio aberta em qualquer saída de som ativa. Um app só
+/// ganha sessão depois de tocar algum som.
+fn audio_session_pids() -> std::collections::HashSet<u32> {
+    let _ = initialize_mta();
+    let mut pids = std::collections::HashSet::new();
+    if let Ok(devices) = DeviceEnumerator::new().and_then(|en| en.get_device_collection(Direction::Render)) {
+        let n = devices.get_nbr_devices().unwrap_or(0);
+        for i in 0..n {
+            let Ok(dev) = devices.get_device_at_index(i) else { continue };
+            let Ok(sessions) = dev.get_iaudiosessionmanager().and_then(|m| m.get_audiosessionenumerator()) else {
+                continue;
+            };
+            for sess in &sessions {
+                if let Ok(pid) = sess.and_then(|c| c.get_process_id()) {
+                    if pid != 0 {
+                        pids.insert(pid);
+                    }
+                }
+            }
+        }
+    }
+    pids
+}
+
+/// PIDs donos de janelas principais visíveis (apps que o usuário "vê" abertos).
+fn window_pids() -> std::collections::HashSet<u32> {
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetWindow, GetWindowLongW, GetWindowTextLengthW, GetWindowThreadProcessId,
+        IsWindowVisible, GWL_EXSTYLE, GW_OWNER, WS_EX_TOOLWINDOW,
+    };
+    unsafe extern "system" fn cb(hwnd: HWND, lp: LPARAM) -> BOOL {
+        let set = &mut *(lp as *mut std::collections::HashSet<u32>);
+        let tool = (GetWindowLongW(hwnd, GWL_EXSTYLE) as u32) & WS_EX_TOOLWINDOW != 0;
+        if IsWindowVisible(hwnd) != 0
+            && GetWindowTextLengthW(hwnd) > 0
+            && GetWindow(hwnd, GW_OWNER).is_null()
+            && !tool
+        {
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, &mut pid);
+            set.insert(pid);
+        }
+        1
+    }
+    let mut set = std::collections::HashSet::new();
+    unsafe { EnumWindows(Some(cb), &mut set as *mut _ as LPARAM) };
+    set
+}
+
+/// Executáveis do Windows que têm janela mas nunca fazem sentido gravar.
+const IGNORED: &[&str] = &[
+    "explorer.exe", "applicationframehost.exe", "textinputhost.exe", "systemsettings.exe",
+    "shellexperiencehost.exe", "searchhost.exe", "startmenuexperiencehost.exe",
+    "lockapp.exe", "taskmgr.exe", "pentacapture.exe", "league of legends.exe",
+];
+
+/// Apps que o usuário pode escolher: os com janela aberta e os com sessão de
+/// áudio. Os com áudio vêm primeiro; dentro de cada grupo, por nome.
+pub fn audio_apps() -> Vec<AppEntry> {
+    let audio = audio_session_pids();
+    let windows = window_pids();
+    let procs = processes();
+    let me = std::process::id();
+    // Áudio de um processo filho (Chrome, Discord) conta para o executável.
+    let mut out: Vec<AppEntry> = Vec::new();
+    for p in &procs {
+        let has_audio = audio.contains(&p.pid);
+        if p.pid == me || !(has_audio || windows.contains(&p.pid)) {
+            continue;
+        }
+        if IGNORED.iter().any(|i| i.eq_ignore_ascii_case(&p.exe)) {
+            continue;
+        }
+        match out.iter_mut().find(|e| e.exe.eq_ignore_ascii_case(&p.exe)) {
+            Some(e) => e.audio |= has_audio,
+            None => out.push(AppEntry { exe: p.exe.clone(), audio: has_audio }),
+        }
+    }
+    // Áudio de processos que não têm janela, mas cujo executável tem.
+    for p in &procs {
+        if audio.contains(&p.pid) {
+            if let Some(e) = out.iter_mut().find(|e| e.exe.eq_ignore_ascii_case(&p.exe)) {
+                e.audio = true;
+            }
+        }
+    }
+    out.sort_by(|a, b| b.audio.cmp(&a.audio).then(a.exe.to_lowercase().cmp(&b.exe.to_lowercase())));
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::apply_gain;
+
+    #[test]
+    fn gain_amplifies_and_clamps() {
+        assert!((apply_gain(0.5, 1.10) - 0.55).abs() < 1e-6);
+        assert!((apply_gain(-0.5, 1.10) + 0.55).abs() < 1e-6);
+        assert_eq!(apply_gain(0.95, 1.10), 1.0);
+        assert_eq!(apply_gain(-0.99, 1.10), -1.0);
+        assert_eq!(apply_gain(0.0, 1.10), 0.0);
     }
 }

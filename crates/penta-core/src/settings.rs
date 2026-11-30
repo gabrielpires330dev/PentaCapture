@@ -55,6 +55,10 @@ pub struct Settings {
     pub game_volume: u32,
     pub mic: bool,
     pub mic_volume: u32,
+    /// Grava também o som de outros apps (Discord, TeamSpeak...).
+    pub other_apps_audio: bool,
+    /// Executáveis escolhidos (ex.: "Discord.exe"). Só valem com a opção ligada.
+    pub other_apps: Vec<String>,
     pub output_dir: PathBuf,
     /// Limite da biblioteca em GB (None = sem limite).
     pub storage_limit_gb: Option<f64>,
@@ -76,6 +80,8 @@ impl Default for Settings {
             game_volume: 100,
             mic: true,
             mic_volume: 100,
+            other_apps_audio: false,
+            other_apps: Vec::new(),
             output_dir: SessionConfig::default().output_dir,
             storage_limit_gb: None,
             record_full_game: false,
@@ -122,6 +128,20 @@ impl Settings {
         }
         self.game_volume = self.game_volume.min(200);
         self.mic_volume = self.mic_volume.min(200);
+        // Nomes de executável limpos, sem repetição e sem o próprio jogo.
+        let mut apps: Vec<String> = Vec::new();
+        for a in self.other_apps.drain(..) {
+            let a = a.trim().to_string();
+            let valid = !a.is_empty()
+                && a.len() <= 260
+                && !a.contains(['\\', '/', ':'])
+                && !a.eq_ignore_ascii_case("League of Legends.exe");
+            if valid && !apps.iter().any(|x| x.eq_ignore_ascii_case(&a)) {
+                apps.push(a);
+            }
+        }
+        apps.truncate(16);
+        self.other_apps = apps;
         if let Some(gb) = self.storage_limit_gb {
             if !(gb.is_finite() && gb >= 1.0) {
                 self.storage_limit_gb = None;
@@ -182,6 +202,7 @@ impl Settings {
                     game_volume: self.game_volume as f32 / 100.0,
                     mic: self.mic,
                     mic_volume: self.mic_volume as f32 / 100.0,
+                    extra_apps: if self.other_apps_audio { self.other_apps.clone() } else { Vec::new() },
                     ..base.capture.audio
                 },
                 ..base.capture
@@ -242,5 +263,18 @@ mod tests {
         assert!(!c.engine.enabled.contains(&KillType::Kill));
         assert_eq!(c.capture.audio.game_volume, 1.5);
         assert_eq!(c.storage_limit_bytes, Some(2 * 1024 * 1024 * 1024));
+    }
+
+    #[test]
+    fn other_apps_only_apply_when_enabled() {
+        let mut s = Settings {
+            other_apps: vec![" Discord.exe ".into(), "discord.exe".into(), "League of Legends.exe".into(), "a\\b.exe".into(), "".into()],
+            ..Settings::default()
+        }
+        .sanitized();
+        assert_eq!(s.other_apps, ["Discord.exe"]);
+        assert!(s.to_session_config().capture.audio.extra_apps.is_empty());
+        s.other_apps_audio = true;
+        assert_eq!(s.to_session_config().capture.audio.extra_apps, ["Discord.exe"]);
     }
 }

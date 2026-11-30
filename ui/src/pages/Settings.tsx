@@ -95,6 +95,7 @@ export default function SettingsPage() {
       ...s!,
       resolution: d.resolution, fps: d.fps, quality: d.quality,
       gameAudio: d.gameAudio, gameVolume: d.gameVolume, mic: d.mic, micVolume: d.micVolume,
+      otherAppsAudio: d.otherAppsAudio, otherApps: d.otherApps,
       outputDir: d.outputDir, storageLimitGb: d.storageLimitGb,
     });
   }
@@ -141,6 +142,13 @@ export default function SettingsPage() {
           <TickSlider label="Volume do microfone" value={s.micVolume} min={0} max={200} step={10} unit="%"
             onChange={(v) => set("micVolume", v)} />
         </Row>
+        <Row title="Som de outros apps"
+          hint="Grava também o som de apps como Discord ou TeamSpeak, numa trilha própria e na mistura.">
+          <Rocker label="Som de outros apps" on={s.otherAppsAudio} onChange={(v) => set("otherAppsAudio", v)} />
+        </Row>
+        {s.otherAppsAudio && (
+          <AppPicker apps={s.otherApps} onChange={(v) => set("otherApps", v)} />
+        )}
       </Panel>
 
       <Panel title="Sistema">
@@ -190,5 +198,102 @@ export default function SettingsPage() {
         <button className="btn primary" disabled={!dirty} onClick={save}>Salvar</button>
       </div>
     </section>
+  );
+}
+
+/** Nomes amigáveis para executáveis conhecidos. */
+const KNOWN_APPS: Record<string, string> = {
+  "discord.exe": "Discord",
+  "ts3client_win64.exe": "TeamSpeak 3",
+  "teamspeak.exe": "TeamSpeak",
+  "spotify.exe": "Spotify",
+  "chrome.exe": "Google Chrome",
+  "msedge.exe": "Microsoft Edge",
+  "firefox.exe": "Firefox",
+  "ms-teams.exe": "Microsoft Teams",
+};
+const appLabel = (exe: string) => KNOWN_APPS[exe.toLowerCase()] ?? exe.replace(/\.exe$/i, "");
+
+/** Escolha dos apps extras: os selecionados, os que têm som agora e um campo manual. */
+function AppPicker({ apps, onChange }: { apps: string[]; onChange: (v: string[]) => void }) {
+  const [running, setRunning] = useState<{ exe: string; audio: boolean }[] | null>(null);
+
+  async function browse() {
+    const file = await open({
+      title: "Escolha o executável do app",
+      multiple: false,
+      directory: false,
+      filters: [{ name: "Programas", extensions: ["exe"] }],
+    });
+    if (typeof file === "string") add(file.split(/[\\/]/).pop() ?? "");
+  }
+
+  const refresh = () => {
+    setRunning(null);
+    api.audioApps().then(setRunning, () => setRunning([]));
+  };
+  useEffect(refresh, []);
+
+  const has = (exe: string) => apps.some((a) => a.toLowerCase() === exe.toLowerCase());
+  const add = (exe: string) => {
+    const e = exe.trim();
+    if (!e || has(e)) return;
+    onChange([...apps, /\.exe$/i.test(e) ? e : `${e}.exe`]);
+  };
+  const available = (running ?? []).filter((e) => !has(e.exe));
+
+  return (
+    <div className="app-picker">
+      <div className="app-picker-group">
+        <div className="set-title">Gravando</div>
+        {apps.length === 0 ? (
+          <p className="set-hint">Nenhum app escolhido. Adicione abaixo: sem nenhum, só o jogo é gravado.</p>
+        ) : (
+          <ul className="app-chips">
+            {apps.map((a) => (
+              <li key={a} className="app-chip on">
+                <span className="app-chip-led" />
+                <span>{appLabel(a)}</span>
+                <small>{a}</small>
+                <button aria-label={`Remover ${appLabel(a)}`} title="Remover"
+                  onClick={() => onChange(apps.filter((x) => x !== a))}>×</button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <div className="app-picker-group">
+        <div className="app-picker-head">
+          <div className="set-title">Apps abertos</div>
+          <button className="btn small" onClick={refresh}>Atualizar lista</button>
+        </div>
+        {running === null ? (
+          <p className="set-hint">Procurando apps...</p>
+        ) : available.length === 0 ? (
+          <p className="set-hint">
+            Nenhum outro app aberto. Abra o app e clique em Atualizar lista, ou digite o nome do executável abaixo.
+          </p>
+        ) : (
+          <ul className="app-chips">
+            {available.map((a) => (
+              <li key={a.exe}>
+                <button className="app-chip add" onClick={() => add(a.exe)}
+                  title={a.audio ? "Este app já tocou som" : "Ainda sem som: é gravado quando tocar"}>
+                  <span className="plus">+</span><span>{appLabel(a.exe)}</span><small>{a.exe}</small>
+                  {a.audio && <span className="app-sound" aria-label="com som">♪</span>}
+                </button>
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+
+      <div className="app-manual">
+        <button className="btn" onClick={browse}>Procurar executável...</button>
+        <span className="set-hint">Para apps que não aparecem na lista. Ex.: TeamSpeak em C:\Program Files.</span>
+      </div>
+      <p className="set-hint">♪ indica apps que já tocaram som. Só é gravado o app que estiver aberto quando a partida começar.</p>
+    </div>
   );
 }
