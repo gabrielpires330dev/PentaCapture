@@ -141,7 +141,8 @@ impl RingBuffer {
     fn parse_pat(&mut self, pkt: &[u8]) {
         let Some(pl) = payload(pkt) else { return };
         let ptr = *pl.first().unwrap_or(&0) as usize;
-        let sec = &pl[1 + ptr..];
+        // Pacote malformado não pode derrubar a captura.
+        let Some(sec) = pl.get(1 + ptr..) else { return };
         if sec.len() < 12 || sec[0] != 0x00 {
             return;
         }
@@ -153,14 +154,15 @@ impl RingBuffer {
     fn parse_pmt(&mut self, pkt: &[u8]) {
         let Some(pl) = payload(pkt) else { return };
         let ptr = *pl.first().unwrap_or(&0) as usize;
-        let sec = &pl[1 + ptr..];
+        // Pacote malformado não pode derrubar a captura.
+        let Some(sec) = pl.get(1 + ptr..) else { return };
         if sec.len() < 12 || sec[0] != 0x02 {
             return;
         }
         let section_len = ((((sec[1] & 0x0F) as usize) << 8) | sec[2] as usize).min(sec.len() - 3);
         let info_len = (((sec[10] & 0x0F) as usize) << 8) | sec[11] as usize;
         let mut i = 12 + info_len;
-        let end = 3 + section_len - 4; // sem CRC
+        let end = (3 + section_len).saturating_sub(4).min(sec.len()); // sem CRC
         while i + 5 <= end {
             let stype = sec[i];
             let epid = (((sec[i + 1] & 0x1F) as u16) << 8) | sec[i + 2] as u16;

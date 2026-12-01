@@ -111,7 +111,8 @@ pub fn quit(app: &AppHandle) {
     let done = state.session_done.clone();
     let app = app.clone();
     std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(30);
+        // Salvar a partida completa de um jogo longo pode levar mais de 30 s.
+        let deadline = Instant::now() + Duration::from_secs(120);
         while !done.load(Ordering::Relaxed) && Instant::now() < deadline {
             std::thread::sleep(Duration::from_millis(100));
         }

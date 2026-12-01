@@ -400,6 +400,7 @@ fn finish_full_game(
 /// Salva como vídeo as partidas completas que ficaram pela metade em
 /// `.recording` (app fechado, travou ou PC desligou durante a partida).
 pub fn recover_interrupted(cfg: &SessionConfig, emit: &mut impl FnMut(SessionEvent)) {
+    crate::library::remove_stale_parts(&cfg.output_dir);
     let dir = cfg.output_dir.join(".recording");
     let Ok(entries) = std::fs::read_dir(&dir) else { return };
     let mut ts_files: Vec<PathBuf> = entries
@@ -449,11 +450,21 @@ pub fn recover_interrupted(cfg: &SessionConfig, emit: &mut impl FnMut(SessionEve
             .unwrap_or_default();
         let titles: Vec<&str> = rec.titles.iter().map(String::as_str).collect();
         let mut saved = None;
+        let mut failed = false;
         finish_full_game(cfg, &info, &ts, &titles, elapsed, &mut |ev| match ev {
             SessionEvent::FullGameSaved { path, .. } => saved = Some(path),
             SessionEvent::FullGameSaving => {}
+            SessionEvent::SaveFailed(e) => {
+                failed = true;
+                emit(SessionEvent::SaveFailed(e));
+            }
             other => emit(other),
         });
+        // O espaço foi conferido antes: se ainda assim falhou, o arquivo está
+        // corrompido. Fica guardado como .bad e não é tentado de novo.
+        if failed && saved.is_none() && ts.exists() {
+            let _ = std::fs::rename(&ts, ts.with_extension("ts.bad"));
+        }
         if let Some(path) = saved {
             if let Some(folder) = info.folder.get() {
                 let ended = modified.map(chrono::DateTime::<chrono::Local>::from).unwrap_or(started);
@@ -686,7 +697,11 @@ fn play_game(
         // Captura caiu. Se a partida continua (API no ar), reinicia a captura:
         // troca de resolução, tela cheia/janela, driver de vídeo etc.
         let crashed = rec.as_mut().is_some_and(|r| r.check().is_err());
-        if crashed && client.game_stats().is_ok() && !stop.load(Ordering::Relaxed) {
+        let game_alive = || {
+            client.game_stats().is_ok()
+                && crate::capture::audio::find_process(&cfg.capture.audio.game_exe).is_some()
+        };
+        if crashed && !stop.load(Ordering::Relaxed) && game_alive() {
             // Salva o que o buffer atual ainda cobre antes de descartá-lo.
             if let Some(r) = rec.as_ref() {
                 let mut e = |ev| emit(ev);
@@ -812,6 +827,23 @@ fn play_game(
         }
 
         if ended {
+            // Último kill colado ao fim (ex.: Nexus): espera o "depois" dos
+            // clipes pendentes enquanto a captura ainda roda (no máx. 30 s).
+            let deadline = Instant::now() + Duration::from_secs(30);
+            while !planner.pending().is_empty()
+                && Instant::now() < deadline
+                && !stop.load(Ordering::Relaxed)
+            {
+                let Some(r) = rec.as_mut() else { break };
+                if r.check().is_err() {
+                    break;
+                }
+                let mut e = |ev| emit(ev);
+                for c in planner.take_due(Instant::now()) {
+                    save_clip(r, &c, info, &cfg.output_dir, cfg.storage_limit_bytes, &mut e);
+                }
+                sleep(Duration::from_millis(250));
+            }
             flush_all(&mut planner, rec, emit);
             emit(SessionEvent::GameEnded);
             return result;

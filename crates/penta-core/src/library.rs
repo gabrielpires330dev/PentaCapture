@@ -181,6 +181,33 @@ pub fn find_game_folder(dir: &Path, game_id: &str) -> Option<PathBuf> {
     None
 }
 
+/// Apaga `.mp4.part` abandonados (salvamento interrompido) nas pastas das
+/// partidas. Um arquivo ainda em uso não é apagado (o Windows impede).
+pub fn remove_stale_parts(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    for e in entries.flatten() {
+        let folder = e.path();
+        if !folder.is_dir() {
+            continue;
+        }
+        for d in [folder.clone(), folder.join(HIGHLIGHTS_DIR)] {
+            let Ok(files) = std::fs::read_dir(&d) else { continue };
+            for f in files.flatten() {
+                let p = f.path();
+                let stale = p.to_string_lossy().to_lowercase().ends_with(".mp4.part")
+                    && f.metadata()
+                        .and_then(|m| m.modified())
+                        .ok()
+                        .and_then(|m| m.elapsed().ok())
+                        .is_some_and(|age| age > std::time::Duration::from_secs(600));
+                if stale {
+                    let _ = std::fs::remove_file(&p);
+                }
+            }
+        }
+    }
+}
+
 pub fn create_game_folder(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
     let mut p = dir.join(name);
     let mut n = 2;
@@ -557,7 +584,11 @@ pub fn enforce_limit(dir: &Path, limit: u64, keep: &Path) -> Result<usize, Strin
         if p == keep {
             continue;
         }
-        delete(dir, p)?;
+        // Um vídeo aberto (ex.: no player) não pode ir para a Lixeira agora:
+        // pula ele e segue com os próximos.
+        if delete(dir, p).is_err() {
+            continue;
+        }
         total -= it.size_bytes;
         removed += 1;
     }
