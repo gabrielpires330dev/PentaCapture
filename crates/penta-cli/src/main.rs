@@ -187,5 +187,14 @@ fn report(ev: SessionEvent) {
         ),
         SessionEvent::ConnectionLost => println!("⚠ Conexão com o jogo perdida."),
         SessionEvent::GameEnded => println!("■ Partida encerrada."),
+        SessionEvent::LowDisk { free_bytes, full_game_stopped } => println!(
+            "⚠ Disco quase cheio ({:.1} GB livres){}",
+            free_bytes as f64 / 1e9,
+            if full_game_stopped { ": partida completa desligada" } else { "" }
+        ),
+        SessionEvent::CaptureRestarted => println!("↻ Captura reiniciada"),
+        SessionEvent::FullGameRecovered { path } => {
+            println!("✔ Partida interrompida recuperada: {}", path.display())
+        }
     }
 }

@@ -7,6 +7,7 @@ pub mod ring;
 use std::io::{BufRead, BufReader, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -62,6 +63,10 @@ pub struct CaptureConfig {
     /// Se definido, todo o stream (MPEG-TS) também é gravado neste arquivo —
     /// usado para salvar a partida completa.
     pub full_recording: Option<PathBuf>,
+    /// Deslocamento dos timestamps de saída. Ao reiniciar a captura no meio da
+    /// partida, o novo FFmpeg continua a linha do tempo do arquivo da partida
+    /// completa (que é anexado), em vez de voltar ao zero.
+    pub ts_offset_secs: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -104,7 +109,7 @@ impl Default for AudioConfig {
 impl Default for CaptureConfig {
     fn default() -> Self {
         Self {
-            ffmpeg: PathBuf::from("ffmpeg"),
+            ffmpeg: find_ffmpeg(),
             source: Source::WindowExe("League of Legends.exe".into()),
             fps: 60,
             bitrate_mbps: 20,
@@ -113,6 +118,7 @@ impl Default for CaptureConfig {
             encoder: None,
             audio: AudioConfig::default(),
             full_recording: None,
+            ts_offset_secs: 0.0,
         }
     }
 }
@@ -138,11 +144,39 @@ impl std::fmt::Display for CaptureError {
 
 impl std::error::Error for CaptureError {}
 
+/// FFmpeg usado pelo app: o que vem junto do programa (`ffmpeg.exe` ou
+/// `ffmpegfmpeg.exe` ao lado do executável); senão, o do PATH.
+pub fn find_ffmpeg() -> PathBuf {
+    if let Some(dir) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
+        for p in [dir.join("ffmpeg.exe"), dir.join("ffmpeg").join("ffmpeg.exe")] {
+            if p.is_file() {
+                return p;
+            }
+        }
+    }
+    PathBuf::from("ffmpeg")
+}
+
 fn command(ffmpeg: &Path) -> Command {
     let mut c = Command::new(ffmpeg);
     #[cfg(windows)]
     c.creation_flags(CREATE_NO_WINDOW);
     c
+}
+
+/// O FFmpeg roda e tem o filtro de captura de janela (`gfxcapture`).
+pub fn ffmpeg_ready(ffmpeg: &Path) -> Result<(), String> {
+    let out = command(ffmpeg)
+        .args(["-hide_banner", "-filters"])
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .map_err(|_| "FFmpeg não encontrado. Reinstale o PentaCapture.".to_string())?;
+    if String::from_utf8_lossy(&out.stdout).contains("gfxcapture") {
+        Ok(())
+    } else {
+        Err("O FFmpeg encontrado é antigo (precisa da versão 8 ou mais nova).".into())
+    }
 }
 
 /// Testa os encoders em ordem de preferência (hardware primeiro).
@@ -311,6 +345,9 @@ fn build_args(cfg: &CaptureConfig, enc: Encoder, audio: &AudioInputs) -> Vec<Str
             a.extend([format!("-metadata:s:a:{i}"), format!("title={title}")]);
         }
     }
+    if cfg.ts_offset_secs > 0.0 {
+        a.extend(["-output_ts_offset".into(), format!("{:.3}", cfg.ts_offset_secs)]);
+    }
     a.extend(["-f", "mpegts", "-pat_period", "1", "pipe:1"].map(String::from));
     a
 }
@@ -328,6 +365,8 @@ fn exe_pattern(exe: &str) -> String {
 
 struct Shared {
     ring: Mutex<RingBuffer>,
+    /// Desligado → para de gravar a partida completa (ex.: disco quase cheio).
+    full_on: AtomicBool,
     last_error: Mutex<Vec<String>>,
 }
 
@@ -417,6 +456,7 @@ impl Recorder {
         let shared = Arc::new(Shared {
             ring: Mutex::new(RingBuffer::new(Duration::from_secs(cfg.buffer_secs + 2))),
             last_error: Mutex::new(Vec::new()),
+            full_on: AtomicBool::new(cfg.full_recording.is_some()),
         });
 
         let mut full = match &cfg.full_recording {
@@ -446,9 +486,15 @@ impl Recorder {
                 let mut r = BufReader::with_capacity(TS_PACKET * 1024, stdout);
                 let mut pkt = [0u8; TS_PACKET];
                 while r.read_exact(&mut pkt).is_ok() {
+                    if full.is_some() && !s.full_on.load(Ordering::Relaxed) {
+                        if let Some(mut f) = full.take() {
+                            let _ = f.flush();
+                        }
+                    }
                     if let Some(f) = full.as_mut() {
                         if f.write_all(&pkt).is_err() {
                             full = None; // disco cheio etc.: segue só com o buffer
+                            s.full_on.store(false, Ordering::Relaxed);
                         }
                     }
                     s.ring.lock().unwrap().push(&pkt, Instant::now());
@@ -484,6 +530,16 @@ impl Recorder {
             warnings,
             _feeds: feeds,
         })
+    }
+
+    /// Para de gravar a partida completa (o que já foi gravado fica no arquivo).
+    pub fn stop_full_recording(&self) {
+        self.shared.full_on.store(false, Ordering::Relaxed);
+    }
+
+    /// A partida completa ainda está sendo gravada.
+    pub fn full_recording_active(&self) -> bool {
+        self.shared.full_on.load(Ordering::Relaxed)
     }
 
     /// `Ok(())` enquanto o FFmpeg estiver rodando.
@@ -632,7 +688,13 @@ pub fn save_ts_as_mp4(
         .map_err(err)?;
     {
         let mut stdin = child.stdin.take().unwrap();
-        stdin.write_all(ts).map_err(err)?;
+        if let Err(e) = stdin.write_all(ts) {
+            drop(stdin);
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = std::fs::remove_file(&tmp);
+            return Err(err(e));
+        }
     }
     let output = child.wait_with_output().map_err(err)?;
     if !output.status.success() {
@@ -693,5 +755,16 @@ mod tests {
         assert_eq!(i.titles(), ["Jogo + Microfone", "Jogo", "Microfone"]);
         let i = AudioInputs { game: Some("g".into()), mic: None, apps: vec![] };
         assert_eq!(i.titles(), ["Jogo"]);
+    }
+
+    #[test]
+    fn restart_continues_timeline() {
+        let a = build_args(&CaptureConfig::default(), Encoder::Nvenc, &AudioInputs::default());
+        assert!(!a.contains(&"-output_ts_offset".to_string()));
+        let cfg = CaptureConfig { ts_offset_secs: 125.5, ..CaptureConfig::default() };
+        let a = build_args(&cfg, Encoder::Nvenc, &AudioInputs::default());
+        let i = a.iter().position(|x| x == "-output_ts_offset").unwrap();
+        assert_eq!(a[i + 1], "125.500");
+        assert!(i < a.iter().position(|x| x == "mpegts").unwrap());
     }
 }

@@ -73,7 +73,11 @@ fn on_session_event(app: &AppHandle, ev: SessionEvent) {
         let mut s = state.status.lock().unwrap();
         match &ev {
             SessionEvent::WaitingForGame => {
-                *s = Status { connection: "waiting".into(), ..Default::default() };
+                *s = Status {
+                    connection: "waiting".into(),
+                    error: penta_core::capture::ffmpeg_ready(&state.ffmpeg).err(),
+                    ..Default::default()
+                };
             }
             SessionEvent::GameDetected { player, champion, mode } => {
                 s.connection = "in_game".into();
@@ -99,6 +103,10 @@ fn on_session_event(app: &AppHandle, ev: SessionEvent) {
             }
             SessionEvent::GameEnded | SessionEvent::ConnectionLost => {
                 s.recording = false;
+            }
+            SessionEvent::CaptureRestarted => {
+                s.recording = true;
+                s.error = None;
             }
             _ => {}
         }
@@ -148,6 +156,20 @@ fn on_session_event(app: &AppHandle, ev: SessionEvent) {
         }
         SessionEvent::ConnectionLost => activity(app, "warn", "Conexão com o jogo perdida"),
         SessionEvent::GameEnded => activity(app, "phase", "Partida encerrada"),
+        SessionEvent::LowDisk { free_bytes, full_game_stopped } => activity(
+            app,
+            "warn",
+            if full_game_stopped {
+                format!("Disco quase cheio ({:.1} GB livres): a partida completa não está sendo gravada", free_bytes as f64 / 1e9)
+            } else {
+                format!("Disco quase cheio: {:.1} GB livres", free_bytes as f64 / 1e9)
+            },
+        ),
+        SessionEvent::CaptureRestarted => activity(app, "warn", "A captura parou e foi retomada"),
+        SessionEvent::FullGameRecovered { path } => {
+            activity(app, "saved", "Partida interrompida recuperada e salva");
+            let _ = app.emit("library-changed", path.to_string_lossy().to_string());
+        }
         _ => {}
     }
 }
@@ -363,7 +385,11 @@ fn main() {
             });
         })
         .manage(AppState {
-            status: Mutex::new(Status { connection: "waiting".into(), ..Default::default() }),
+            status: Mutex::new(Status {
+                connection: "waiting".into(),
+                error: penta_core::capture::ffmpeg_ready(&ffmpeg).err(),
+                ..Default::default()
+            }),
             settings: settings.clone(),
             lcu: lcu.clone(),
             ffmpeg,

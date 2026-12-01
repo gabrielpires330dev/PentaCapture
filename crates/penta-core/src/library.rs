@@ -157,6 +157,30 @@ pub fn game_folder_name(champion: &str, started: &chrono::DateTime<chrono::Local
 }
 
 /// Cria a pasta da partida (evitando colidir com outra já existente).
+/// Pasta de uma partida já existente, achada pelo `game_id` gravado nos
+/// metadados dos vídeos dela (ex.: highlights salvos antes de o app fechar).
+pub fn find_game_folder(dir: &Path, game_id: &str) -> Option<PathBuf> {
+    for entry in std::fs::read_dir(dir).ok()?.flatten() {
+        let folder = entry.path();
+        if !folder.is_dir() {
+            continue;
+        }
+        let Ok(metas) = std::fs::read_dir(folder.join(META_DIR)) else { continue };
+        for m in metas.flatten() {
+            let found = std::fs::read_to_string(m.path())
+                .ok()
+                .and_then(|j| serde_json::from_str::<serde_json::Value>(&j).ok())
+                .is_some_and(|v| {
+                    v.get("game_id").or_else(|| v.get("id")).and_then(|x| x.as_str()) == Some(game_id)
+                });
+            if found {
+                return Some(folder);
+            }
+        }
+    }
+    None
+}
+
 pub fn create_game_folder(dir: &Path, name: &str) -> std::io::Result<PathBuf> {
     let mut p = dir.join(name);
     let mut n = 2;
@@ -642,6 +666,21 @@ fn hide(p: &Path) {
 #[cfg(not(windows))]
 fn hide(_: &Path) {}
 
+/// Espaço livre (bytes) no disco que contém `dir` (ou o ancestral mais
+/// próximo que existe). `None` se não for possível consultar.
+pub fn free_space(dir: &Path) -> Option<u64> {
+    use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let mut d = dir;
+    while !d.exists() {
+        d = d.parent()?;
+    }
+    use std::os::windows::ffi::OsStrExt;
+    let wide: Vec<u16> = d.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let mut free: u64 = 0;
+    let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut free, std::ptr::null_mut(), std::ptr::null_mut()) };
+    (ok != 0).then_some(free)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -730,5 +769,11 @@ mod tests {
         let dir = tmp("outside");
         assert!(delete(&dir, Path::new("C:\\Windows\\notepad.exe")).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn free_space_reads_existing_ancestor() {
+        let d = std::env::temp_dir().join("nao-existe-penta").join("sub");
+        assert!(free_space(&d).is_some_and(|f| f > 0));
     }
 }
