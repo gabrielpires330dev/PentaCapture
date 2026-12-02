@@ -42,6 +42,18 @@ fn best_clip(dir: &Path) -> Option<library::HighlightItem> {
         .max_by_key(|h| (h.kind_rank, h.modified_ms))
 }
 
+/// `--demo-victims "Vayne,Ashe,..."` e `--demo-times "992.7,995.8,..."`
+/// (tempo de jogo em segundos): os abates reais do clipe, para o feed bater
+/// com o vídeo. Sem eles, usa nomes e tempos de exemplo.
+fn arg_list(name: &str) -> Vec<String> {
+    let args: Vec<String> = std::env::args().collect();
+    args.iter()
+        .position(|a| a == name)
+        .and_then(|i| args.get(i + 1))
+        .map(|v| v.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect())
+        .unwrap_or_default()
+}
+
 pub fn run(
     stop: &AtomicBool,
     output_dir: PathBuf,
@@ -62,7 +74,11 @@ pub fn run(
     let mode = clip.as_ref().map(|c| c.game_mode.clone()).unwrap_or_else(|| "ARAM".into());
     let t0 = 993.0;
 
-    let victims = ["Ashe", "Lux", "Garen", "Yasuo", "Thresh"];
+    let mut victims = arg_list("--demo-victims");
+    for v in ["Ashe", "Lux", "Garen", "Yasuo", "Thresh"] {
+        victims.push(v.into());
+    }
+    let times: Vec<f64> = arg_list("--demo-times").iter().filter_map(|t| t.parse().ok()).collect();
     let mut script: Vec<(f64, SessionEvent)> = vec![
         (0.3, WaitingForGame),
         (1.5, GameDetected { player: "Você".into(), champion: champion.clone(), mode }),
@@ -70,8 +86,8 @@ pub fn run(
     ];
     let multis = [KillType::Double, KillType::Triple, KillType::Quadra, KillType::Penta];
     for i in 0..(kind as usize) {
-        let t = t0 + i as f64 * 3.5;
-        script.push((if i == 0 { 2.5 } else { 1.8 }, Engine(PlayerKill { time: t, victim: victims[i].into() })));
+        let t = times.get(i).copied().unwrap_or(t0 + i as f64 * 3.5);
+        script.push((if i == 0 { 2.5 } else { 1.8 }, Engine(PlayerKill { time: t, victim: victims[i].clone() })));
         if i >= 1 {
             script.push((0.0, Engine(PlayerMultikill { time: t, kind: multis[i - 1] })));
         }
