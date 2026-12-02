@@ -15,11 +15,11 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/gabrielpires330dev/PentaCapture/releases/download/v1.0.1/PentaCapture-demo.mp4">
-    <img src="docs/pentacapture-demo.gif" width="860" alt="Demonstração: o PentaCapture detecta a partida, mostra cada kill até o Quadra Kill, salva o clipe e o abre em Meus highlights" />
+  <a href="https://youtu.be/9GGYv5LOYSs">
+    <img src="https://img.youtube.com/vi/9GGYv5LOYSs/maxresdefault.jpg" width="860" alt="Vídeo de demonstração do PentaCapture no YouTube" />
   </a>
   <br />
-  <sub>⬇ <a href="https://github.com/gabrielpires330dev/PentaCapture/releases/download/v1.0.1/PentaCapture-demo.mp4">Baixar o vídeo completo, com som (40 s, MP4)</a></sub>
+  <sub>▶ <a href="https://youtu.be/9GGYv5LOYSs">Assistir à demonstração no YouTube (40 s)</a></sub>
 </p>
 
 ---
