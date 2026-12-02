@@ -1,7 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { disable, enable, isEnabled } from "@tauri-apps/plugin-autostart";
-import { api, formatBytes, type Estimate, type LibraryStats, type Settings } from "../api";
+import { api, formatBytes, type Estimate, type LibraryStats, type OtherApp, type Settings } from "../api";
 import { KeyGroup, Panel, Rocker, TickSlider } from "../components/controls";
 
 const RESOLUTIONS: { value: number | null; label: string }[] = [
@@ -214,9 +214,32 @@ const KNOWN_APPS: Record<string, string> = {
 };
 const appLabel = (exe: string) => KNOWN_APPS[exe.toLowerCase()] ?? exe.replace(/\.exe$/i, "");
 
-/** Escolha dos apps extras: os selecionados, os que têm som agora e um campo manual. */
-function AppPicker({ apps, onChange }: { apps: string[]; onChange: (v: string[]) => void }) {
+/** Apps favoritos (cada um com liga/desliga) e a janela para adicionar novos. */
+function AppPicker({ apps, onChange }: { apps: OtherApp[]; onChange: (v: OtherApp[]) => void }) {
+  const [adding, setAdding] = useState(false);
   const [running, setRunning] = useState<{ exe: string; audio: boolean }[] | null>(null);
+
+  const refresh = () => {
+    setRunning(null);
+    api.audioApps().then(setRunning, () => setRunning([]));
+  };
+  useEffect(() => {
+    if (adding) refresh();
+  }, [adding]);
+
+  const has = (exe: string) => apps.some((a) => a.exe.toLowerCase() === exe.toLowerCase());
+  const add = (exe: string) => {
+    const e = exe.trim();
+    if (!e) return;
+    const name = /\.exe$/i.test(e) ? e : `${e}.exe`;
+    // Já é favorito: só liga.
+    onChange(has(name)
+      ? apps.map((a) => (a.exe.toLowerCase() === name.toLowerCase() ? { ...a, enabled: true } : a))
+      : [...apps, { exe: name, enabled: true }]);
+    setAdding(false);
+  };
+  const toggle = (exe: string, enabled: boolean) =>
+    onChange(apps.map((a) => (a.exe === exe ? { ...a, enabled } : a)));
 
   async function browse() {
     const file = await open({
@@ -228,72 +251,70 @@ function AppPicker({ apps, onChange }: { apps: string[]; onChange: (v: string[])
     if (typeof file === "string") add(file.split(/[\\/]/).pop() ?? "");
   }
 
-  const refresh = () => {
-    setRunning(null);
-    api.audioApps().then(setRunning, () => setRunning([]));
-  };
-  useEffect(refresh, []);
-
-  const has = (exe: string) => apps.some((a) => a.toLowerCase() === exe.toLowerCase());
-  const add = (exe: string) => {
-    const e = exe.trim();
-    if (!e || has(e)) return;
-    onChange([...apps, /\.exe$/i.test(e) ? e : `${e}.exe`]);
-  };
   const available = (running ?? []).filter((e) => !has(e.exe));
 
   return (
     <div className="app-picker">
-      <div className="app-picker-group">
-        <div className="set-title">Gravando</div>
-        {apps.length === 0 ? (
-          <p className="set-hint">Nenhum app escolhido. Adicione abaixo: sem nenhum, só o jogo é gravado.</p>
-        ) : (
-          <ul className="app-chips">
-            {apps.map((a) => (
-              <li key={a} className="app-chip on">
-                <span className="app-chip-led" />
-                <span>{appLabel(a)}</span>
-                <small>{a}</small>
-                <button aria-label={`Remover ${appLabel(a)}`} title="Remover"
-                  onClick={() => onChange(apps.filter((x) => x !== a))}>×</button>
-              </li>
-            ))}
-          </ul>
-        )}
+      <div className="app-picker-head">
+        <div className="set-title">Apps favoritos</div>
+        {!adding && <button className="btn small" onClick={() => setAdding(true)}>+ Adicionar app</button>}
       </div>
 
-      <div className="app-picker-group">
-        <div className="app-picker-head">
-          <div className="set-title">Apps abertos</div>
-          <button className="btn small" onClick={refresh}>Atualizar lista</button>
+      {apps.length === 0 ? (
+        <p className="set-hint">Nenhum app ainda. Adicione o Discord, o TeamSpeak ou outro app para gravar o som dele.</p>
+      ) : (
+        <ul className="fav-list">
+          {apps.map((a) => (
+            <li key={a.exe} className={`fav ${a.enabled ? "on" : ""}`}>
+              <span className="app-chip-led" />
+              <div className="fav-name">
+                <span>{appLabel(a.exe)}</span>
+                <small>{a.exe}</small>
+              </div>
+              <span className="fav-state">{a.enabled ? "Gravando" : "Desligado"}</span>
+              <Rocker label={`Gravar o som de ${appLabel(a.exe)}`} on={a.enabled} onChange={(v) => toggle(a.exe, v)} />
+              <button className="fav-remove" aria-label={`Remover ${appLabel(a.exe)} dos favoritos`}
+                title="Remover dos favoritos" onClick={() => onChange(apps.filter((x) => x.exe !== a.exe))}>×</button>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {adding && (
+        <div className="app-add" role="group" aria-label="Adicionar app">
+          <div className="app-picker-head">
+            <div className="set-title">Adicionar app</div>
+            <div className="app-add-actions">
+              <button className="btn small" onClick={refresh}>Atualizar lista</button>
+              <button className="btn small" onClick={() => setAdding(false)}>Cancelar</button>
+            </div>
+          </div>
+          {running === null ? (
+            <p className="set-hint">Procurando apps abertos...</p>
+          ) : available.length === 0 ? (
+            <p className="set-hint">Nenhum outro app aberto. Abra o app e clique em Atualizar lista, ou procure o executável.</p>
+          ) : (
+            <ul className="app-chips">
+              {available.map((a) => (
+                <li key={a.exe}>
+                  <button className="app-chip add" onClick={() => add(a.exe)}
+                    title={a.audio ? "Este app já tocou som" : "Ainda sem som: é gravado quando tocar"}>
+                    <span className="plus">+</span><span>{appLabel(a.exe)}</span><small>{a.exe}</small>
+                    {a.audio && <span className="app-sound" aria-label="com som">♪</span>}
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <div className="app-manual">
+            <button className="btn" onClick={browse}>Procurar executável...</button>
+            <span className="set-hint">Para apps que não estão na lista, como o TeamSpeak em C:\Program Files.</span>
+          </div>
+          <p className="set-hint">♪ indica apps que já tocaram som.</p>
         </div>
-        {running === null ? (
-          <p className="set-hint">Procurando apps...</p>
-        ) : available.length === 0 ? (
-          <p className="set-hint">
-            Nenhum outro app aberto. Abra o app e clique em Atualizar lista, ou digite o nome do executável abaixo.
-          </p>
-        ) : (
-          <ul className="app-chips">
-            {available.map((a) => (
-              <li key={a.exe}>
-                <button className="app-chip add" onClick={() => add(a.exe)}
-                  title={a.audio ? "Este app já tocou som" : "Ainda sem som: é gravado quando tocar"}>
-                  <span className="plus">+</span><span>{appLabel(a.exe)}</span><small>{a.exe}</small>
-                  {a.audio && <span className="app-sound" aria-label="com som">♪</span>}
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </div>
+      )}
 
-      <div className="app-manual">
-        <button className="btn" onClick={browse}>Procurar executável...</button>
-        <span className="set-hint">Para apps que não aparecem na lista. Ex.: TeamSpeak em C:\Program Files.</span>
-      </div>
-      <p className="set-hint">♪ indica apps que já tocaram som. Só é gravado o app que estiver aberto quando a partida começar.</p>
+      <p className="set-hint">Só é gravado o app que estiver ligado e aberto quando a partida começar.</p>
     </div>
   );
 }

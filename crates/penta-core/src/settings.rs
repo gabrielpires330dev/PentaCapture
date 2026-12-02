@@ -37,6 +37,39 @@ pub enum Quality {
     Ultra,
 }
 
+/// App favorito para gravar o som, com seu próprio liga/desliga.
+/// Aceita o formato antigo (só o nome do executável) ao ler o arquivo.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(from = "OtherAppRaw")]
+pub struct OtherApp {
+    pub exe: String,
+    pub enabled: bool,
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum OtherAppRaw {
+    Name(String),
+    Full {
+        exe: String,
+        #[serde(default = "yes")]
+        enabled: bool,
+    },
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl From<OtherAppRaw> for OtherApp {
+    fn from(r: OtherAppRaw) -> Self {
+        match r {
+            OtherAppRaw::Name(exe) => OtherApp { exe, enabled: true },
+            OtherAppRaw::Full { exe, enabled } => OtherApp { exe, enabled },
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
@@ -58,7 +91,7 @@ pub struct Settings {
     /// Grava também o som de outros apps (Discord, TeamSpeak...).
     pub other_apps_audio: bool,
     /// Executáveis escolhidos (ex.: "Discord.exe"). Só valem com a opção ligada.
-    pub other_apps: Vec<String>,
+    pub other_apps: Vec<OtherApp>,
     pub output_dir: PathBuf,
     /// Limite da biblioteca em GB (None = sem limite).
     pub storage_limit_gb: Option<f64>,
@@ -129,15 +162,15 @@ impl Settings {
         self.game_volume = self.game_volume.min(200);
         self.mic_volume = self.mic_volume.min(200);
         // Nomes de executável limpos, sem repetição e sem o próprio jogo.
-        let mut apps: Vec<String> = Vec::new();
-        for a in self.other_apps.drain(..) {
-            let a = a.trim().to_string();
+        let mut apps: Vec<OtherApp> = Vec::new();
+        for OtherApp { exe, enabled } in self.other_apps.drain(..) {
+            let a = exe.trim().to_string();
             let valid = !a.is_empty()
                 && a.len() <= 260
                 && !a.contains(['\\', '/', ':'])
                 && !a.eq_ignore_ascii_case("League of Legends.exe");
-            if valid && !apps.iter().any(|x| x.eq_ignore_ascii_case(&a)) {
-                apps.push(a);
+            if valid && !apps.iter().any(|x: &OtherApp| x.exe.eq_ignore_ascii_case(&a)) {
+                apps.push(OtherApp { exe: a, enabled });
             }
         }
         apps.truncate(16);
@@ -202,7 +235,11 @@ impl Settings {
                     game_volume: self.game_volume as f32 / 100.0,
                     mic: self.mic,
                     mic_volume: self.mic_volume as f32 / 100.0,
-                    extra_apps: if self.other_apps_audio { self.other_apps.clone() } else { Vec::new() },
+                    extra_apps: if self.other_apps_audio {
+                        self.other_apps.iter().filter(|a| a.enabled).map(|a| a.exe.clone()).collect()
+                    } else {
+                        Vec::new()
+                    },
                     ..base.capture.audio
                 },
                 ..base.capture
@@ -268,13 +305,35 @@ mod tests {
     #[test]
     fn other_apps_only_apply_when_enabled() {
         let mut s = Settings {
-            other_apps: vec![" Discord.exe ".into(), "discord.exe".into(), "League of Legends.exe".into(), "a\\b.exe".into(), "".into()],
+            other_apps: [" Discord.exe ", "discord.exe", "League of Legends.exe", "a\\b.exe", "", "Spotify.exe"]
+                .iter()
+                .map(|e| OtherApp { exe: e.to_string(), enabled: true })
+                .collect(),
             ..Settings::default()
         }
         .sanitized();
-        assert_eq!(s.other_apps, ["Discord.exe"]);
+        s.other_apps[1].enabled = false; // Spotify favorito, mas desligado
+        let names: Vec<_> = s.other_apps.iter().map(|a| a.exe.as_str()).collect();
+        assert_eq!(names, ["Discord.exe", "Spotify.exe"]);
         assert!(s.to_session_config().capture.audio.extra_apps.is_empty());
         s.other_apps_audio = true;
         assert_eq!(s.to_session_config().capture.audio.extra_apps, ["Discord.exe"]);
+    }
+
+    #[test]
+    fn reads_old_and_new_other_apps_format() {
+        let s: Settings = serde_json::from_str(
+            r#"{"otherApps":["Discord.exe",{"exe":"Spotify.exe","enabled":false}]}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            s.other_apps,
+            [
+                OtherApp { exe: "Discord.exe".into(), enabled: true },
+                OtherApp { exe: "Spotify.exe".into(), enabled: false },
+            ]
+        );
+        let json = serde_json::to_string(&s).unwrap();
+        assert!(json.contains(r#"{"exe":"Spotify.exe","enabled":false}"#));
     }
 }

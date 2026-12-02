@@ -78,6 +78,11 @@ export interface Activity {
   message: string;
 }
 
+export interface OtherApp {
+  exe: string;
+  enabled: boolean;
+}
+
 export interface Settings {
   autoRecord: boolean;
   events: { kill: boolean; double: boolean; triple: boolean; quadra: boolean; penta: boolean };
@@ -91,7 +96,7 @@ export interface Settings {
   mic: boolean;
   micVolume: number;
   otherAppsAudio: boolean;
-  otherApps: string[];
+  otherApps: OtherApp[];
   outputDir: string;
   storageLimitGb: number | null;
   recordFullGame: boolean;

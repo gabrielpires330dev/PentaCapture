@@ -6,7 +6,7 @@ const settings = {
   autoRecord: true,
   events: { kill: false, double: true, triple: true, quadra: true, penta: true },
   preRoll: 15, postRoll: 15, resolution: null, fps: 60, quality: "high",
-  gameAudio: true, gameVolume: 100, mic: true, micVolume: 100, otherAppsAudio: false, otherApps: [],
+  gameAudio: true, gameVolume: 100, mic: true, micVolume: 100, otherAppsAudio: true, otherApps: [{ exe: "Discord.exe", enabled: true }, { exe: "msedge.exe", enabled: false }],
   outputDir: "D:\\Gameplay\\PentaCapture", storageLimitGb: null, recordFullGame: false,
 };
 
