@@ -19,8 +19,9 @@ type Sort = "recent" | "best";
 /** A partida tem algum highlight exatamente deste tipo (0 = todos). */
 const matches = (g: Game, rank: number) => !rank || g.highlights.some((h) => h.kindRank === rank);
 
-export default function Library({ libraryVersion, openGameId, onOpened }: {
+export default function Library({ libraryVersion, openGameId, onOpened, playPath, onPlayed }: {
   libraryVersion: number; openGameId?: string | null; onOpened?: () => void;
+  playPath?: string | null; onPlayed?: () => void;
 }) {
   const [games, setGames] = useState<Game[] | null>(null);
   const [openId, setOpenId] = useState<string | null>(null);
@@ -42,6 +43,14 @@ export default function Library({ libraryVersion, openGameId, onOpened }: {
   useEffect(() => {
     load();
   }, [libraryVersion]);
+  // Toca um vídeo pedido de fora (modo demonstração).
+  useEffect(() => {
+    if (!playPath || !games) return;
+    const all = games.flatMap((g) => [...g.highlights, ...(g.fullGame ? [g.fullGame] : [])]);
+    const h = all.find((x) => x.path === playPath);
+    if (h) setPlaying(h);
+    onPlayed?.();
+  }, [playPath, games]);
 
   const shown = useMemo(() => {
     const q = query.trim().toLowerCase();

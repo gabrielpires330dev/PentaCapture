@@ -1,6 +1,7 @@
 // Sem janela de console no executável final.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod demo;
 mod tray;
 
 use std::path::{Path, PathBuf};
@@ -119,7 +120,7 @@ fn on_session_event(app: &AppHandle, ev: SessionEvent) {
     match ev {
         SessionEvent::WaitingForGame => activity(app, "phase", "Aguardando partida"),
         SessionEvent::GameDetected { champion, mode, .. } => {
-            activity(app, "phase", format!("Partida detectada — {champion} ({mode})"))
+            activity(app, "phase", format!("Partida detectada — {champion} ({})", mode_label(&mode)))
         }
         SessionEvent::RecordingStarted { encoder, .. } => {
             activity(app, "info", format!("Gravação iniciada ({})", encoder.name()))
@@ -173,6 +174,21 @@ fn on_session_event(app: &AppHandle, ev: SessionEvent) {
             let _ = app.emit("library-changed", path.to_string_lossy().to_string());
         }
         _ => {}
+    }
+}
+
+/// Nome do modo de jogo para exibir (o mesmo de `modeLabel` na interface).
+fn mode_label(mode: &str) -> &str {
+    match mode {
+        "CLASSIC" => "Summoner's Rift",
+        "KIWI" => "ARAM: Desordem",
+        "PRACTICETOOL" => "Modo treino",
+        "CHERRY" => "Arena",
+        "ONEFORALL" => "Um por Todos",
+        "NEXUSBLITZ" => "Nexus Blitz",
+        "STRAWBERRY" => "Swarm",
+        "" => "Partida",
+        other => other,
     }
 }
 
@@ -410,6 +426,19 @@ fn main() {
     let lcu_proto = lcu.clone();
     let session_done = Arc::new(AtomicBool::new(false));
     let minimized = std::env::args().any(|a| a == "--minimized");
+    // Partida roteirizada para gravar vídeos de demonstração (não grava nada).
+    let demo = std::env::args().any(|a| a == "--demo");
+    if demo {
+        // Todos os tipos acesos no painel, só na memória (nada é salvo).
+        let mut s = settings.write().unwrap();
+        s.events = penta_core::settings::Events { kill: true, double: true, triple: true, quadra: true, penta: true };
+        s.auto_record = true;
+        // --demo-dir <pasta>: biblioteca usada na demo (também só na memória).
+        let args: Vec<String> = std::env::args().collect();
+        if let Some(dir) = args.iter().position(|a| a == "--demo-dir").and_then(|i| args.get(i + 1)) {
+            s.output_dir = PathBuf::from(dir);
+        }
+    }
 
     tauri::Builder::default()
         // Abrir o app de novo só traz a janela existente (evita dois gravadores).
@@ -466,6 +495,12 @@ fn main() {
             allow_library(&handle, &settings.read().unwrap().output_dir);
             tray::build(&handle)?;
             migrate_in_background(&handle);
+            if demo {
+                if let Some(w) = handle.get_webview_window("main") {
+                    let _ = w.set_size(tauri::LogicalSize::new(1280.0, 1000.0));
+                    let _ = w.center();
+                }
+            }
             if !minimized {
                 tray::show_main(&handle);
             }
@@ -473,11 +508,22 @@ fn main() {
             let settings = settings.clone();
             let done = session_done.clone();
             std::thread::Builder::new().name("session".into()).spawn(move || {
-                session::run(
-                    || settings.read().unwrap().to_session_config(),
-                    &stop,
-                    |ev| on_session_event(&handle, ev),
-                );
+                if demo {
+                    let dir = settings.read().unwrap().output_dir.clone();
+                    let nav_app = handle.clone();
+                    demo::run(&stop, dir, |ev| on_session_event(&handle, ev), move |n| {
+                        let _ = match n {
+                            demo::Nav::OpenGame(id) => nav_app.emit("demo-open-game", id),
+                            demo::Nav::Play(p) => nav_app.emit("demo-play", p.to_string_lossy().to_string()),
+                        };
+                    });
+                } else {
+                    session::run(
+                        || settings.read().unwrap().to_session_config(),
+                        &stop,
+                        |ev| on_session_event(&handle, ev),
+                    );
+                }
                 done.store(true, std::sync::atomic::Ordering::Relaxed);
             })?;
             Ok(())

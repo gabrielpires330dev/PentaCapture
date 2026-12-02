@@ -39,6 +39,8 @@ export default function App() {
   const [libraryVersion, setLibraryVersion] = useState(0);
   const [openGame, setOpenGame] = useState<string | null>(null);
   const [welcome, setWelcome] = useState(false);
+  // Modo demonstração: o backend abre uma partida e toca um clipe sozinho.
+  const [demoPlay, setDemoPlay] = useState<string | null>(null);
   // Remonta as telas depois da boas-vindas (para lerem as configurações novas).
   const [setupKey, setSetupKey] = useState(0);
 
@@ -54,6 +56,8 @@ export default function App() {
         setActivity((prev) => [{ ...a, at: Date.now() }, ...prev].slice(0, 40)),
       ),
       on<string>("library-changed", () => setLibraryVersion((v) => v + 1)),
+      on<string>("demo-open-game", (id) => { setOpenGame(id); setPage("library"); }),
+      on<string>("demo-play", (path) => setDemoPlay(path)),
     ];
     return () => subs.forEach((p) => p.then((un) => un()));
   }, []);
@@ -91,7 +95,8 @@ export default function App() {
           <History onOpenGame={(id) => { setOpenGame(id); setPage("library"); }} />
         )}
         {page === "library" && (
-          <Library libraryVersion={libraryVersion} openGameId={openGame} onOpened={() => setOpenGame(null)} />
+          <Library libraryVersion={libraryVersion} openGameId={openGame} onOpened={() => setOpenGame(null)}
+            playPath={demoPlay} onPlayed={() => setDemoPlay(null)} />
         )}
         {page === "settings" && <SettingsPage />}
       </main>
