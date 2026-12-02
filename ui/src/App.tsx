@@ -64,7 +64,7 @@ export default function App() {
     <div className="shell">
       <aside className="sidebar">
         <div className="brand">
-          <span className="brand-mark" />
+          <img className="brand-mark" src="/logo.png" alt="" />
           <span>PentaCapture</span>
         </div>
         <nav>

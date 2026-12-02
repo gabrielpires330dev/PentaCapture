@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { open } from "@tauri-apps/plugin-dialog";
 import { enable } from "@tauri-apps/plugin-autostart";
 import { api, type Settings } from "../api";
-import { LedButton, Rocker } from "./controls";
+import { LedButton, Rocker, TickSlider } from "./controls";
 
 const EVENTS: { key: keyof Settings["events"]; label: string; sub: string }[] = [
   { key: "kill", label: "Kill", sub: "1 abate" },
@@ -48,7 +48,7 @@ export default function Welcome({ onDone }: { onDone: () => void }) {
     <div className="welcome-backdrop">
       <section className="welcome" role="dialog" aria-modal="true" aria-labelledby="welcome-title">
         <header className="welcome-head">
-          <span className="brand-mark big" />
+          <img className="brand-mark big" src="/logo.png" alt="" />
           <div>
             <h1 id="welcome-title">Bem-vindo ao PentaCapture</h1>
             <p className="muted">
@@ -77,6 +77,25 @@ export default function Welcome({ onDone }: { onDone: () => void }) {
                 {e.label}
               </LedButton>
             ))}
+          </div>
+        </div>
+
+        <div className="welcome-step column">
+          <div className="welcome-label">
+            <div className="set-title">Duração dos highlights</div>
+            <div className="set-hint">Quanto do vídeo fica antes do primeiro kill e depois do último.</div>
+          </div>
+          <div className="timing">
+            <div>
+              <div className="timing-label">Antes do primeiro kill</div>
+              <TickSlider label="Segundos antes do kill" value={s.preRoll} min={5} max={120} step={5} unit="s"
+                onChange={(v) => setS({ ...s, preRoll: v })} />
+            </div>
+            <div>
+              <div className="timing-label">Depois do último kill</div>
+              <TickSlider label="Segundos depois do kill" value={s.postRoll} min={5} max={60} step={5} unit="s"
+                onChange={(v) => setS({ ...s, postRoll: v })} />
+            </div>
           </div>
         </div>
 

@@ -62,11 +62,9 @@ h2 { font-size: 18px; }
 }
 .brand { display: flex; align-items: center; gap: 12px; padding: 4px 8px 26px; font-family: "Rajdhani"; font-weight: 700; font-size: 21px; letter-spacing: 0.02em; }
 .brand-mark {
-  width: 30px; height: 30px; border-radius: 50%; display: grid; place-items: center;
-  background: radial-gradient(circle at 35% 30%, #3a3f45, #15171a 70%);
-  box-shadow: 0 0 0 1px var(--edge), inset 0 1px 0 var(--bevel), 0 2px 4px rgba(0, 0, 0, 0.6);
+  width: 32px; height: 32px; border-radius: 8px; display: block; flex-shrink: 0;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.6), 0 0 12px rgba(130, 10, 209, 0.35);
 }
-.brand-mark::after { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); box-shadow: var(--accent-glow); }
 
 nav { display: flex; flex-direction: column; gap: 6px; }
 .nav-item { display: flex; align-items: center; gap: 12px; padding: 11px 14px; border-radius: 10px; color: var(--muted); text-align: left; font-weight: 500; }
@@ -412,7 +410,7 @@ nav { display: flex; flex-direction: column; gap: 6px; }
 .welcome-head { display: flex; gap: 18px; align-items: center; margin-bottom: 22px; }
 .welcome-head h1 { margin: 0 0 4px; font-size: 26px; }
 .welcome-head p { margin: 0; line-height: 1.5; max-width: 56ch; }
-.brand-mark.big { width: 46px; height: 46px; flex-shrink: 0; }
+.brand-mark.big { width: 56px; height: 56px; border-radius: 13px; }
 .welcome-step { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 16px 0; border-top: 1px solid rgba(0, 0, 0, 0.5); box-shadow: inset 0 1px 0 var(--bevel); }
 .welcome-step.column { flex-direction: column; align-items: stretch; }
 .welcome-label { min-width: 0; }
@@ -429,3 +427,5 @@ nav { display: flex; flex-direction: column; gap: 6px; }
 .update-bar { height: 5px; border-radius: 3px; background: #15171a; overflow: hidden; }
 .update-bar span { display: block; height: 100%; background: var(--accent); box-shadow: 0 0 8px var(--accent); transition: width 0.2s; }
 .update + .monitor { margin-top: 0; }
+
+.welcome .timing { margin-top: 4px; }
