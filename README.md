@@ -16,7 +16,7 @@
 
 <p align="center">
   <a href="docs/PentaCapture-demo.mp4">
-    <img src="docs/demo.gif" width="860" alt="Demonstração: o PentaCapture detecta a partida, mostra cada kill até o Quadra Kill, salva o clipe e o abre em Meus highlights" />
+    <img src="docs/pentacapture-demo.gif" width="860" alt="Demonstração: o PentaCapture detecta a partida, mostra cada kill até o Quadra Kill, salva o clipe e o abre em Meus highlights" />
   </a>
   <br />
   <sub>▶ <a href="docs/PentaCapture-demo.mp4">Ver o vídeo completo com som (40 s)</a></sub>
