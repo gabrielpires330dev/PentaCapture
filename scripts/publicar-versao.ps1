@@ -32,9 +32,13 @@ $json = $json -replace '"version":\s*"[^"]+"', "`"version`": `"$Versao`""
 # 2) Compila e assina
 $env:TAURI_SIGNING_PRIVATE_KEY = Get-Content $chave -Raw
 $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = ""
+# O Tauri escreve informações no stderr; no PowerShell 5.1 isso não é erro.
+$ErrorActionPreference = "Continue"
 Push-Location $ui
-try { npx tauri build; if ($LASTEXITCODE -ne 0) { throw "Falha ao compilar" } }
+try { npx tauri build 2>&1 | ForEach-Object { "$_" } }
 finally { Pop-Location }
+if ($LASTEXITCODE -ne 0) { throw "Falha ao compilar" }
+$ErrorActionPreference = "Stop"
 
 $nsis = Join-Path $raiz "target\release\bundle\nsis"
 $setup = Get-Item (Join-Path $nsis "PentaCapture_${Versao}_x64-setup.exe")
@@ -56,6 +60,7 @@ $latestPath = Join-Path $nsis "latest.json"
 [IO.File]::WriteAllText($latestPath, ($latest | ConvertTo-Json -Depth 5), (New-Object Text.UTF8Encoding $false))
 
 # 4) Publica no GitHub
+$ErrorActionPreference = "Continue"
 gh release create "v$Versao" $setup.FullName $latestPath --repo $repo --title "PentaCapture $Versao" --notes $Notas
 if ($LASTEXITCODE -ne 0) { throw "Falha ao publicar no GitHub" }
 Write-Host "Publicado: https://github.com/$repo/releases/tag/v$Versao"
