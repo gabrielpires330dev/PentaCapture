@@ -405,3 +405,27 @@ nav { display: flex; flex-direction: column; gap: 6px; }
 .app-add .app-chips { margin: 0; }
 .app-add-actions { display: flex; gap: 8px; }
 .app-manual .btn { white-space: nowrap; flex-shrink: 0; }
+
+/* Boas-vindas (primeira abertura) */
+.welcome-backdrop { position: fixed; inset: 0; z-index: 50; display: grid; place-items: center; padding: 24px; background: rgba(5, 6, 9, 0.78); backdrop-filter: blur(6px); }
+.welcome { width: min(760px, 100%); max-height: 100%; overflow-y: auto; border-radius: 18px; padding: 28px 30px 24px; background: linear-gradient(180deg, #2a2d32, #1f2125); box-shadow: 0 0 0 1px var(--edge), inset 0 1px 0 var(--bevel), 0 30px 80px rgba(0, 0, 0, 0.7), 0 0 60px rgba(130, 10, 209, 0.18); }
+.welcome-head { display: flex; gap: 18px; align-items: center; margin-bottom: 22px; }
+.welcome-head h1 { margin: 0 0 4px; font-size: 26px; }
+.welcome-head p { margin: 0; line-height: 1.5; max-width: 56ch; }
+.brand-mark.big { width: 46px; height: 46px; flex-shrink: 0; }
+.welcome-step { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 16px 0; border-top: 1px solid rgba(0, 0, 0, 0.5); box-shadow: inset 0 1px 0 var(--bevel); }
+.welcome-step.column { flex-direction: column; align-items: stretch; }
+.welcome-label { min-width: 0; }
+.welcome-label .path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.welcome-foot { display: flex; align-items: center; gap: 12px; padding-top: 18px; border-top: 1px solid rgba(0, 0, 0, 0.5); box-shadow: inset 0 1px 0 var(--bevel); }
+.welcome-foot .btn.primary { padding: 11px 22px; font-size: 15px; }
+.about-legal { margin-top: 10px; font-size: 12px; }
+
+/* Atualização disponível (barra lateral) */
+.update { margin: auto 0 12px; padding: 12px 14px; border-radius: 12px; display: grid; gap: 8px; background: linear-gradient(180deg, rgba(130, 10, 209, 0.22), rgba(130, 10, 209, 0.08)); box-shadow: 0 0 0 1px rgba(178, 92, 255, 0.45), 0 0 18px rgba(130, 10, 209, 0.2); }
+.update-title { font-weight: 700; font-size: 13.5px; color: #f1e4ff; }
+.update-hint { font-size: 12px; color: var(--muted); line-height: 1.4; overflow-wrap: anywhere; }
+.update .btn { justify-content: center; }
+.update-bar { height: 5px; border-radius: 3px; background: #15171a; overflow: hidden; }
+.update-bar span { display: block; height: 100%; background: var(--accent); box-shadow: 0 0 8px var(--accent); transition: width 0.2s; }
+.update + .monitor { margin-top: 0; }

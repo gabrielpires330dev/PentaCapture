@@ -186,6 +186,8 @@ export default function SettingsPage() {
         </Row>
       </Panel>
 
+      <AboutPanel />
+
       <div className={`savebar ${dirty || msg ? "show" : ""}`}>
         {msg ? (
           <span className={`toast ${msg.ok ? "ok" : "bad"}`}>{msg.text}</span>
@@ -316,5 +318,27 @@ function AppPicker({ apps, onChange }: { apps: OtherApp[]; onChange: (v: OtherAp
 
       <p className="set-hint">Só é gravado o app que estiver ligado e aberto quando a partida começar.</p>
     </div>
+  );
+}
+
+/** Versão, créditos e licenças de terceiros (o FFmpeg vai junto com o app). */
+function AboutPanel() {
+  const [info, setInfo] = useState<{ version: string; ffmpeg: string } | null>(null);
+  useEffect(() => {
+    api.appInfo().then(setInfo, () => {});
+  }, []);
+  return (
+    <Panel title="Sobre">
+      <Row title="PentaCapture" hint="Gravador automático de highlights do League of Legends.">
+        <span className="muted-inline">Versão {info?.version ?? "—"}</span>
+      </Row>
+      <Row title="FFmpeg"
+        hint={<>Captura e grava os vídeos. Incluído sob a licença GPL v3. Versão {info?.ffmpeg ?? "—"}.</>}>
+        <button className="btn" onClick={() => api.openLicenses()}>Ver licenças</button>
+      </Row>
+      <p className="set-hint about-legal">
+        O PentaCapture não é endossado pela Riot Games. League of Legends e Riot Games são marcas registradas da Riot Games, Inc.
+      </p>
+    </Panel>
   );
 }

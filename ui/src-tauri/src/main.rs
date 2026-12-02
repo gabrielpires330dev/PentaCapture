@@ -50,6 +50,8 @@ pub struct AppState {
     pub stop: Arc<AtomicBool>,
     /// A sessão terminou de salvar tudo.
     pub session_done: Arc<AtomicBool>,
+    /// Primeira vez que o app abre (ainda não há configurações salvas).
+    first_run: AtomicBool,
 }
 
 impl AppState {
@@ -297,6 +299,65 @@ async fn audio_apps() -> Vec<penta_core::capture::audio::AppEntry> {
         .unwrap_or_default()
 }
 
+/// Mostrar a tela de boas-vindas (primeira abertura).
+#[tauri::command]
+fn first_run(state: State<AppState>) -> bool {
+    state.first_run.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[tauri::command]
+fn finish_first_run(state: State<AppState>) {
+    state.first_run.store(false, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AppInfo {
+    version: String,
+    ffmpeg: String,
+}
+
+#[tauri::command]
+fn app_info(app: AppHandle, state: State<AppState>) -> AppInfo {
+    let ffmpeg = std::process::Command::new(&state.ffmpeg)
+        .arg("-version")
+        .creation_flags_no_window()
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).lines().next().map(String::from))
+        .and_then(|l| l.split_whitespace().nth(2).map(String::from))
+        .unwrap_or_else(|| "não encontrado".into());
+    AppInfo { version: app.package_info().version.to_string(), ffmpeg }
+}
+
+/// Abre a pasta com as licenças de terceiros (FFmpeg etc.).
+#[tauri::command]
+fn open_licenses(app: AppHandle) -> Result<(), String> {
+    let dir = app
+        .path()
+        .resource_dir()
+        .map_err(|e| e.to_string())?
+        .join("licenses");
+    // Em desenvolvimento os arquivos ficam no projeto.
+    let dir = if dir.is_dir() {
+        dir
+    } else {
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("licenses")
+    };
+    std::process::Command::new("explorer").arg(dir).spawn().map(|_| ()).map_err(|e| e.to_string())
+}
+
+trait NoWindow {
+    fn creation_flags_no_window(&mut self) -> &mut Self;
+}
+
+impl NoWindow for std::process::Command {
+    fn creation_flags_no_window(&mut self) -> &mut Self {
+        use std::os::windows::process::CommandExt;
+        self.creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+    }
+}
+
 #[tauri::command]
 fn estimate(settings: Settings) -> Estimate {
     let s = settings.sanitized();
@@ -340,6 +401,7 @@ fn save_settings(app: AppHandle, state: State<AppState>, settings: Settings) -> 
 }
 
 fn main() {
+    let is_first_run = !Settings::path().exists();
     let settings = Arc::new(RwLock::new(Settings::load()));
     let ffmpeg = settings.read().unwrap().to_session_config().capture.ffmpeg;
     let stop = Arc::new(AtomicBool::new(false));
@@ -357,6 +419,8 @@ fn main() {
             Some(vec!["--minimized"]),
         ))
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         // Fechar a janela só esconde; o app continua na bandeja.
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
@@ -395,6 +459,7 @@ fn main() {
             ffmpeg,
             stop: stop.clone(),
             session_done: session_done.clone(),
+            first_run: AtomicBool::new(is_first_run),
         })
         .setup(move |app| {
             let handle = app.handle().clone();
@@ -431,7 +496,11 @@ fn main() {
             default_settings,
             save_settings,
             estimate,
-            audio_apps
+            audio_apps,
+            first_run,
+            finish_first_run,
+            app_info,
+            open_licenses
         ])
         .run(tauri::generate_context!())
         .expect("erro ao iniciar o PentaCapture");

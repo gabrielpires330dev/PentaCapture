@@ -33,6 +33,10 @@ mockIPC((cmd, args) => {
     case "get_settings": case "default_settings": return settings;
     case "save_settings": return (args as { settings: unknown }).settings;
     case "audio_apps": return [{ exe: "Discord.exe", audio: true }, { exe: "chrome.exe", audio: true }, { exe: "Spotify.exe", audio: false }];
+    case "first_run": return new URLSearchParams(location.search).has("welcome");
+    case "finish_first_run": return null;
+    case "app_info": return { version: "1.0.0", ffmpeg: "9.0.2-full_build-www.gyan.dev" };
+    case "open_licenses": return null;
     case "estimate": return { bitrateMbps: 20, bufferRamMb: 47, mbPerMinute: 154 };
     case "library_stats": return { count: 5, totalBytes: 4.4e9 };
     case "list_games": return games;

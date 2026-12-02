@@ -1,0 +1,29 @@
+PentaCapture — avisos de terceiros
+==================================
+
+FFmpeg
+------
+Este programa inclui o FFmpeg (ffmpeg.exe), usado para capturar, codificar
+e salvar os vídeos. O FFmpeg roda como um programa separado; o PentaCapture
+apenas o executa.
+
+Versão incluída: FFmpeg 9.0.2, compilação "full_build" de gyan.dev
+  https://www.gyan.dev/ffmpeg/builds/
+
+Esta compilação do FFmpeg é distribuída sob a GNU General Public License,
+versão 3 (GPLv3). O texto completo está em FFmpeg-LICENSE.txt, nesta pasta.
+
+Código-fonte do FFmpeg:
+  https://ffmpeg.org/download.html
+  https://git.ffmpeg.org/ffmpeg.git
+Código-fonte e configuração da compilação usada (gyan.dev):
+  https://www.gyan.dev/ffmpeg/builds/
+
+FFmpeg é uma marca de Fabrice Bellard, criador do projeto FFmpeg.
+
+League of Legends
+-----------------
+O PentaCapture não é endossado pela Riot Games e não reflete as opiniões
+da Riot Games nem de ninguém oficialmente envolvido na produção ou
+gerenciamento de League of Legends. League of Legends e Riot Games são
+marcas registradas da Riot Games, Inc.

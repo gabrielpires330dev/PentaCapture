@@ -5,6 +5,8 @@ import { Led } from "./components/controls";
 import Library from "./pages/Library";
 import SettingsPage from "./pages/Settings";
 import History from "./pages/History";
+import Welcome from "./components/Welcome";
+import UpdateBanner from "./components/UpdateBanner";
 
 type Page = "overview" | "history" | "library" | "settings";
 
@@ -36,6 +38,13 @@ export default function App() {
   );
   const [libraryVersion, setLibraryVersion] = useState(0);
   const [openGame, setOpenGame] = useState<string | null>(null);
+  const [welcome, setWelcome] = useState(false);
+  // Remonta as telas depois da boas-vindas (para lerem as configurações novas).
+  const [setupKey, setSetupKey] = useState(0);
+
+  useEffect(() => {
+    api.firstRun().then(setWelcome, () => {});
+  }, []);
 
   useEffect(() => {
     api.status().then(setStatus);
@@ -67,13 +76,14 @@ export default function App() {
             </button>
           ))}
         </nav>
+        <UpdateBanner recording={!!status?.recording} />
         <div className={`monitor ${status?.recording ? "rec" : ""}`}>
           <Led on={!!status?.recording || inGame} tone={status?.recording ? "red" : "cyan"} pulse={status?.recording} />
           {status?.recording ? "Gravando partida" : inGame ? "Partida detectada" : "Monitorando"}
         </div>
       </aside>
 
-      <main className="content">
+      <main className="content" key={setupKey}>
         {page === "overview" && (
           <Overview status={status} activity={activity} />
         )}
@@ -85,6 +95,7 @@ export default function App() {
         )}
         {page === "settings" && <SettingsPage />}
       </main>
+      {welcome && <Welcome onDone={() => { setWelcome(false); setSetupKey((k) => k + 1); }} />}
     </div>
   );
 }
